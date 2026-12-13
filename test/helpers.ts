@@ -120,6 +120,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     // The cleanup of this computer's task folders stays out of tests that don't test it (test/own-cleanup.e2e.test.ts).
     localFoldersKept: 0,
     localBuildCleanup: false,
+    localIdleParkDays: 0,
     localDiskMinFreeGb: 0,
     ...overrides,
   }

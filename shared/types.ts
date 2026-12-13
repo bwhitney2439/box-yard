@@ -996,6 +996,12 @@ export interface Settings {
    */
   localBuildCleanupIdleHours: number
   /**
+   * Park idle task folders on this computer and SSH machines: a task that rests without being done (idle, PR ready,
+   * failed) and hasn't been active for this many days has its folder archived and removed, when all its work is
+   * pushed and no process uses the folder. It comes back on its next message. 0 = never (server/ownCleanup.ts).
+   */
+  localIdleParkDays: number
+  /**
    * Low-disk cleanup on this computer and SSH machines: below this much free disk (GB) where the task folders live, free
    * build output and then the oldest finished folders until it's back above. 0 = off.
    */

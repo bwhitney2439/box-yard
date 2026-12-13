@@ -148,6 +148,8 @@ export const config = {
   localBuildCleanup: (env.BOXYARD_LOCAL_BUILD_CLEANUP ?? "1") !== "0",
   /** ...a resting task that isn't done: after this many idle hours. */
   localBuildCleanupIdleHours: int("BOXYARD_LOCAL_BUILD_CLEANUP_IDLE_HOURS", 6),
+  /** This computer and SSH machines: park the folder of a resting task that isn't done after this many idle days. 0 = never. */
+  localIdleParkDays: int("BOXYARD_LOCAL_IDLE_PARK_DAYS", 7),
   /** This computer and SSH machines: clean up when the task folders' disk has less than this many GB free. 0 = off. */
   localDiskMinFreeGb: int("BOXYARD_LOCAL_DISK_MIN_FREE_GB", 30),
   /** Claude turns that may run at the same time inside one box. */

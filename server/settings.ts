@@ -138,6 +138,7 @@ export const DEFAULT_SETTINGS: Settings = {
   localFoldersKept: 10,
   localBuildCleanup: true,
   localBuildCleanupIdleHours: 6,
+  localIdleParkDays: 7,
   localDiskMinFreeGb: 30,
   costRates: {
     boxActiveCpuHourlyUsd: Object.fromEntries(BOX_SIZES.map((s) => [s, BOX_SIZE_SPECS[s].activeCpuHourlyUsd])) as Record<BoxSize, number>,
@@ -192,6 +193,7 @@ const BOX_ENV: Partial<Record<keyof Settings, string>> = {
   localFoldersKept: "BOXYARD_LOCAL_FOLDERS_KEPT",
   localBuildCleanup: "BOXYARD_LOCAL_BUILD_CLEANUP",
   localBuildCleanupIdleHours: "BOXYARD_LOCAL_BUILD_CLEANUP_IDLE_HOURS",
+  localIdleParkDays: "BOXYARD_LOCAL_IDLE_PARK_DAYS",
   localDiskMinFreeGb: "BOXYARD_LOCAL_DISK_MIN_FREE_GB",
   maxResidentPerBox: "BOX_MAX_RESIDENT",
   boxIdleDeleteMinutes: "BOX_IDLE_DELETE_MINUTES",
@@ -318,6 +320,7 @@ export const settingsPatch = z
     localFoldersKept: z.number().int().min(0).max(1000),
     localBuildCleanup: z.boolean(),
     localBuildCleanupIdleHours: z.number().int().min(0).max(24 * 365),
+    localIdleParkDays: z.number().int().min(0).max(3650),
     localDiskMinFreeGb: z.number().int().min(0).max(100_000),
     costRates,
     budget,
@@ -370,6 +373,7 @@ export class SettingsStore {
       | "localFoldersKept"
       | "localBuildCleanup"
       | "localBuildCleanupIdleHours"
+      | "localIdleParkDays"
       | "localDiskMinFreeGb"
       | "maxResidentPerBox"
       | "boxIdleDeleteMinutes"
@@ -457,6 +461,7 @@ export class SettingsStore {
       localFoldersKept: this.c.localFoldersKept ?? DEFAULT_SETTINGS.localFoldersKept,
       localBuildCleanup: this.c.localBuildCleanup ?? DEFAULT_SETTINGS.localBuildCleanup,
       localBuildCleanupIdleHours: this.c.localBuildCleanupIdleHours ?? DEFAULT_SETTINGS.localBuildCleanupIdleHours,
+      localIdleParkDays: this.c.localIdleParkDays ?? DEFAULT_SETTINGS.localIdleParkDays,
       localDiskMinFreeGb: this.c.localDiskMinFreeGb ?? DEFAULT_SETTINGS.localDiskMinFreeGb,
       maxResidentPerBox: residentsExplicit ? configResidents : sizeDefaults.maxResidentPerBox,
       boxIdleDeleteMinutes: this.c.boxIdleDeleteMinutes ?? DEFAULT_SETTINGS.boxIdleDeleteMinutes,
