@@ -1420,7 +1420,7 @@ function LimitsPanel({
         id={fid("lfk")}
         label="Task folders kept on this computer"
         help={`Most task folders in ${server.data?.localDir ?? "~/boxyard-workspaces"}, and on each SSH machine. 0 = no limit.`}
-        more="Past it, the oldest done tasks' folders are archived and removed, but only when all their work is pushed. A task that isn't done keeps its folder."
+        more="Past it, the oldest done tasks' folders are archived and removed, but only when all their work is pushed. A task that isn't done keeps its folder until Park idle task folders takes it."
         {...row("localFoldersKept")}
       >
         <input id={fid("lfk")} type="number" min={0} max={1000} className={inputClass} {...num("localFoldersKept")} data-testid="local-folders-kept" />
@@ -1435,6 +1435,15 @@ function LimitsPanel({
           <input id={fid("lbc")} type="checkbox" checked={s.localBuildCleanup} onChange={(e) => set("localBuildCleanup", e.target.checked)} data-testid="local-build-cleanup" />
           {s.localBuildCleanup ? "On: freed once the work is pushed" : "Off: only low-disk cleanup frees it"}
         </label>
+      </Row>
+      <Row
+        id={fid("lip")}
+        label="Park idle task folders (days)"
+        help="A task that isn't done but hasn't been active for this many days has its folder archived and removed. It comes back on its next message. 0 = never."
+        more="Only when all its work is pushed and no process uses the folder (a dev server, an editor, a shell); a task with a live preview keeps its folder. Each task's log says when its folder was parked."
+        {...row("localIdleParkDays")}
+      >
+        <input id={fid("lip")} type="number" min={0} max={3650} className={inputClass} {...num("localIdleParkDays")} data-testid="local-idle-park-days" />
       </Row>
       <Row
         id={fid("ldf")}

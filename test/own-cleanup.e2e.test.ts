@@ -192,7 +192,7 @@ describe("cleanup of this computer's task folders", () => {
 
   // The bug (#task_7f8a9b0c1d2e): an idle task, never marked done, running its dev server from work/ lost node_modules
   // and dist (and later its whole folder) to this computer's cleanup, which killed the server.
-  it("never routinely frees build output or removes the folder of a task that isn't done, however long it rests", async () => {
+  it("with Park idle task folders off, never routinely frees build output or removes the folder of a task that isn't done, however long it rests", async () => {
     const r = await start({ localBuildCleanup: true, localFoldersKept: 1 })
     const p = await localProject(r, "laptop")
     const old = await finished(r, p.id, "idle a week", 7 * 24, "idle")
@@ -205,6 +205,48 @@ describe("cleanup of this computer's task folders", () => {
       expect(hasBuild(r, t.id)).toBe(true)
       expect(events(r, t.id).some((e) => e.includes("removed") || e.includes("parked"))).toBe(false)
     }
+  })
+
+  it("parks the folder of a task idle past Park idle task folders, which comes back on its next message", async () => {
+    const r = await start({ localIdleParkDays: 7 })
+    const p = await localProject(r, "laptop")
+    const old = await finished(r, p.id, "idle eight days", 8 * 24, "idle")
+    const recent = await finished(r, p.id, "idle six days", 6 * 24, "idle")
+
+    await r.yard.tasks.ownCleanup.upkeep(LOCAL_BOX_ID)
+
+    const gone = r.yard.store.getTaskRow(old.id)!
+    expect(gone.box_id).toBeNull()
+    expect(gone.status).toBe("idle")
+    expect(gone.archive_path && fs.existsSync(gone.archive_path)).toBeTruthy()
+    expect(fs.existsSync(path.join(r.localRoot, old.id))).toBe(false)
+    expect(events(r, old.id).some((e) => e.includes("parked in the archive after 7 days idle on this computer"))).toBe(true)
+    // Not idle long enough: untouched, build output included.
+    expect(getTask(r, recent.id).boxId).toBe(LOCAL_BOX_ID)
+    expect(hasBuild(r, recent.id)).toBe(true)
+
+    r.yard.tasks.sendInput(old.id, "one more haiku", "user")
+    await settled(r, old.id, 2)
+    expect(getTask(r, old.id).boxId).toBe(LOCAL_BOX_ID)
+    expect(git(work(r, old.id), "log", "-1", "--format=%s").trim()).toBe("work")
+  })
+
+  it("never parks an idle folder with unpushed work or one a process still runs from", async () => {
+    const r = await start({ localIdleParkDays: 7 })
+    const p = await localProject(r, "laptop")
+    const unpushed = await finished(r, p.id, "unpushed", 30 * 24, "idle")
+    fs.writeFileSync(path.join(work(r, unpushed.id), "new.txt"), "local only\n")
+    const serving = await finished(r, p.id, "serving", 30 * 24, "idle")
+    await liveIn(work(r, serving.id))
+
+    await r.yard.tasks.ownCleanup.upkeep(LOCAL_BOX_ID)
+
+    for (const t of [unpushed, serving]) {
+      expect(getTask(r, t.id).boxId).toBe(LOCAL_BOX_ID)
+      expect(hasBuild(r, t.id)).toBe(true)
+      expect(events(r, t.id).some((e) => e.includes("parked"))).toBe(false)
+    }
+    expect(fs.readFileSync(path.join(work(r, unpushed.id), "new.txt"), "utf8")).toBe("local only\n")
   })
 
   it("never touches a folder a process still runs from, even a done one's", async () => {

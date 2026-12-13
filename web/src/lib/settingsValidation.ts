@@ -31,6 +31,7 @@ export const NUMBER_RULES: Partial<Record<keyof Settings, NumberRule>> = {
   localAgents: whole(LOCAL_AGENTS_LIMITS.min, LOCAL_AGENTS_LIMITS.max),
   localFoldersKept: whole(0, 1000),
   localBuildCleanupIdleHours: whole(0, 24 * 365),
+  localIdleParkDays: whole(0, 3650),
   localDiskMinFreeGb: whole(0, 100_000),
   maxResidentPerBox: whole(1, 200),
   boxIdleDeleteMinutes: whole(0, 30 * 24 * 60),

@@ -890,7 +890,7 @@ export class TaskManager {
       provider: this.provider,
       settings: () => {
         const s = this.settings.get()
-        return { foldersKept: s.localFoldersKept, buildCleanup: s.localBuildCleanup, minFreeGb: s.localDiskMinFreeGb }
+        return { foldersKept: s.localFoldersKept, buildCleanup: s.localBuildCleanup, minFreeGb: s.localDiskMinFreeGb, idleParkDays: s.localIdleParkDays }
       },
       stopped: () => this.stopped,
       probe: (boxId) => this.probeDisk(boxId, 0),

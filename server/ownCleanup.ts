@@ -11,7 +11,8 @@ import { cleanOutput, pushedCheck, pushedVerdict, strippedEvent } from "./janito
 // (shared/runner.ts, shared/machines.ts). This cleans them with Settings of their own, since a laptop's disk isn't a
 // throwaway box: a done task's build output goes once its work is pushed, the oldest done folders leave past Task
 // folders kept, and a low disk frees build output and then the oldest done folders. A task that isn't done keeps its
-// folder; only a low disk may take its build output. A folder with anything uncommitted, stashed or unpushed, or one a
+// folder until it has rested for Park idle task folders (days), when it's parked in its archive; before that only a
+// low disk may take its build output. A folder with anything uncommitted, stashed or unpushed, or one a
 // live process uses (a dev server left up after the turn, an editor, a shell), is never touched, and one leaves only
 // with a fresh archive (or, done with a merged PR, with GitHub holding all of it). Whatever goes is written to the
 // task's own log. Repo mirrors are never touched here, so objects task clones borrow (gitShare.ts) stay.
@@ -23,6 +24,7 @@ export const OWN_LOW_DISK_COOLDOWN_MS = 10 * 60_000
 /** A folder whose work wasn't all pushed is checked again after this long (or as soon as the task is active again). */
 export const OWN_RECHECK_MS = 30 * 60_000
 const GB = 1024 ** 3
+const DAY_MS = 24 * 60 * 60_000
 
 /**
  * Statuses whose build output a low disk may free. Never running, starting or queued ones, and never one waiting for
@@ -36,6 +38,8 @@ export interface OwnCleanupSettings {
   buildCleanup: boolean
   /** 0 = off. */
   minFreeGb: number
+  /** Park the folder of a resting task that isn't done after this many days without activity. 0 = never. */
+  idleParkDays: number
 }
 
 /** A task's live previews (a dev server in its folder): only a done one's build output and folder may go then. */
@@ -61,6 +65,15 @@ function cleanable(r: TaskRow, wantsTurn: (r: TaskRow) => boolean): boolean {
  */
 export function folderOrder(rows: TaskRow[], boxId: string, wantsTurn: (r: TaskRow) => boolean): TaskRow[] {
   return ownCleanupOrder(rows, boxId, wantsTurn).filter((r) => r.status === "done")
+}
+
+/**
+ * Folders of tasks that rest without being done (idle, pr_ready, failed) and haven't been active for `days`, least
+ * recently active first: the ones Park idle task folders takes off the computer. Never one with a live preview.
+ */
+export function idleParkDue(rows: TaskRow[], boxId: string, wantsTurn: (r: TaskRow) => boolean, days: number, now: number): TaskRow[] {
+  if (days <= 0) return []
+  return ownCleanupOrder(rows, boxId, wantsTurn).filter((r) => r.status !== "done" && now - r.last_active_at >= days * DAY_MS)
 }
 
 /** Whose build output routine cleanup frees: only done tasks'. Another resting task's goes only on a low disk. */
@@ -101,6 +114,8 @@ export class OwnCleanup {
   private lowDiskAt = new Map<string, number>()
   /** Per task: the last_active_at its build output was looked at, and when to look again (Infinity: it's done). */
   private looked = new Map<string, { activeAt: number; until: number }>()
+  /** Per idle task: the last_active_at its folder couldn't be parked at, and when to try again. */
+  private parkTried = new Map<string, { activeAt: number; until: number }>()
 
   constructor(private readonly host: OwnCleanupHost) {}
 
@@ -108,7 +123,7 @@ export class OwnCleanup {
     return this.busy.has(taskId)
   }
 
-  /** One pass on a computer: build output that's due, then Task folders kept, then the low-disk floor. */
+  /** One pass on a computer: build output that's due, Task folders kept, idle folders to park, then the low-disk floor. */
   async upkeep(boxId: string, now = Date.now()): Promise<void> {
     if (this.running.has(boxId)) return
     this.running.add(boxId)
@@ -124,6 +139,7 @@ export class OwnCleanup {
         }
       }
       if (s.foldersKept > 0) await this.trimFolders(boxId, s.foldersKept)
+      if (s.idleParkDays > 0) await this.parkIdle(boxId, s.idleParkDays, now)
       if (s.minFreeGb > 0) await this.lowDisk(boxId, s.minFreeGb * GB, now)
     } catch (err) {
       console.warn(`[box-yard] cleanup on ${this.host.where(boxId)}: ${errorMessage(err)}`)
@@ -133,10 +149,10 @@ export class OwnCleanup {
   }
 
   /** Re-read under the busy mark: still on this computer, resting and wanting nothing (and done, for `folder`). */
-  private stillCleanable(boxId: string, taskId: string, folder = false): TaskRow | null {
+  private stillCleanable(boxId: string, taskId: string, folder: false | "done" | "resting" = false): TaskRow | null {
     const row = this.host.store.getTaskRow(taskId)
     if (!row || row.box_id !== boxId || !cleanable(row, (x) => this.host.wantsTurn(x)) || this.host.occupied(taskId)) return null
-    return folder && row.status !== "done" ? null : row
+    return folder === "done" && row.status !== "done" ? null : row
   }
 
   private async withBusy<T>(taskId: string, fn: () => Promise<T>): Promise<T | null> {
@@ -196,15 +212,16 @@ export class OwnCleanup {
    * Take a done folder off the computer, only when everything in it is pushed and no process uses it (checked before
    * and again right before it goes). It's archived first, so its next message restores it with its session; a done
    * task with a merged PR whose archive can't be made leaves without one (GitHub has it all; it resumes from a recap).
+   * `which` "resting" takes a task that isn't done too (Park idle task folders): that one leaves only with an archive.
    */
-  async removeFolder(boxId: string, taskId: string, why: string): Promise<boolean> {
+  async removeFolder(boxId: string, taskId: string, why: string, which: "done" | "resting" = "done"): Promise<boolean> {
     const done = await this.withBusy(taskId, async () => {
-      if (!this.stillCleanable(boxId, taskId, true)) return false
+      if (!this.stillCleanable(boxId, taskId, which)) return false
       if ((await this.pushed(boxId, taskId)) !== "yes" || !(await this.idle(boxId, taskId))) return false
       const before = this.host.store.getTaskRow(taskId)
       if (before && !this.host.hasFreshArchive(before)) await this.host.archive(taskId).catch(() => {})
       if (this.host.stopped()) return false
-      const row = this.stillCleanable(boxId, taskId, true)
+      const row = this.stillCleanable(boxId, taskId, which)
       if (!row || (await this.pushed(boxId, taskId)) !== "yes" || !(await this.idle(boxId, taskId))) return false
       if (this.host.hasFreshArchive(row)) {
         await this.host.park(taskId, boxId, `Workspace parked in the archive ${why}. It comes back on the next message.`)
@@ -218,6 +235,7 @@ export class OwnCleanup {
     })
     if (done) {
       this.looked.delete(taskId)
+      this.parkTried.delete(taskId)
       console.log(`[box-yard] removed the folder of ${taskId} from ${this.host.where(boxId)} ${why}`)
     }
     return Boolean(done)
@@ -238,6 +256,22 @@ export class OwnCleanup {
     for (const r of folderOrder(rows, boxId, (x) => this.host.wantsTurn(x))) {
       if (excess <= 0 || this.host.stopped()) return
       if (await this.removeFolder(boxId, r.id, `to keep at most ${kept} task folders on ${this.host.where(boxId)}`)) excess--
+    }
+  }
+
+  /**
+   * Park idle task folders: a task that rests without being done and hasn't been active for `days` has its folder
+   * archived and removed, like a done one past Task folders kept, and comes back on its next message. One that can't
+   * go (unpushed work, a process using it, no archive) is tried again after OWN_RECHECK_MS, or once it's been active.
+   */
+  private async parkIdle(boxId: string, days: number, now: number) {
+    const rows = this.host.store.listTaskRows({ boxId })
+    const why = `after ${days} ${days === 1 ? "day" : "days"} idle on ${this.host.where(boxId)}`
+    for (const r of idleParkDue(rows, boxId, (x) => this.host.wantsTurn(x), days, now)) {
+      if (this.host.stopped()) return
+      const tried = this.parkTried.get(r.id)
+      if (tried && tried.activeAt === r.last_active_at && now < tried.until) continue
+      if (!(await this.removeFolder(boxId, r.id, why, "resting"))) this.parkTried.set(r.id, { activeAt: r.last_active_at, until: now + OWN_RECHECK_MS })
     }
   }
 

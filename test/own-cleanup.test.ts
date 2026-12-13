@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process"
 import os from "node:os"
 import fs from "node:fs"
 import path from "node:path"
-import { buildsDue, folderOrder, ownCleanupOrder } from "../server/ownCleanup.js"
+import { buildsDue, folderOrder, idleParkDue, ownCleanupOrder } from "../server/ownCleanup.js"
 import { cleanOutput, strippedEvent } from "../server/janitor.js"
 import type { TaskRow } from "../server/store.js"
 import { LOCAL_BOX_ID } from "../shared/runner.js"
@@ -58,6 +58,31 @@ describe("buildsDue and folderOrder", () => {
     expect(folderOrder(rows, LOCAL_BOX_ID, never).map((r) => r.id)).toEqual(["done_now"])
     // A low disk may still free the others' build output (the runner skips a folder a process uses).
     expect(ownCleanupOrder(rows, LOCAL_BOX_ID, never).map((r) => r.id)).toEqual(["done_now", "idle_week", "failed_old", "pr_ready_old"])
+  })
+})
+
+describe("idleParkDue", () => {
+  const D = 24 * H
+  const rows = [
+    row("done_old", { last_active_at: now - 30 * D }),
+    row("idle_8d", { status: "idle", last_active_at: now - 8 * D }),
+    row("idle_7d", { status: "idle", last_active_at: now - 7 * D }),
+    row("idle_6d", { status: "idle", last_active_at: now - 6 * D }),
+    row("pr_ready_20d", { status: "pr_ready", last_active_at: now - 20 * D }),
+    row("failed_9d", { status: "failed", last_active_at: now - 9 * D }),
+    row("asks_30d", { status: "needs_input", last_active_at: now - 30 * D }),
+    row("preview_30d", { status: "idle", last_active_at: now - 30 * D, previews_json: '[{"port":4000,"url":"http://localhost:4000"}]' }),
+    row("queued_30d", { status: "idle", last_active_at: now - 30 * D }),
+    row("elsewhere_30d", { status: "idle", box_id: "ssh-tower", last_active_at: now - 30 * D }),
+  ]
+  const wants = (r: TaskRow) => r.id === "queued_30d"
+
+  it("takes resting tasks that aren't done and have been idle that many days, the least recently active first", () => {
+    expect(idleParkDue(rows, LOCAL_BOX_ID, wants, 7, now).map((r) => r.id)).toEqual(["pr_ready_20d", "failed_9d", "idle_8d", "idle_7d"])
+  })
+
+  it("takes nothing when it's off", () => {
+    expect(idleParkDue(rows, LOCAL_BOX_ID, wants, 0, now)).toEqual([])
   })
 })
 
