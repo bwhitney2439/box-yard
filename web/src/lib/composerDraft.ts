@@ -5,8 +5,8 @@
 // when the box comes back. Kept in this tab's memory only, never in web storage (conversation data stays in memory:
 // test/captain-prefetch.test.ts), so a reload starts empty.
 //
-// A box reads its draft with useDraft(key) and writes it through these functions; anything else may too (a prefill,
-// a taken-back message), mounted box or not. A draft clears on a successful send or when Cody empties it; object URLs
+// A box reads its draft with useDraft(key) and writes it through these functions. Other callers can prefill a draft
+// before its box mounts. A draft clears on a successful send or when the owner empties it. Object URLs
 // are freed only then.
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
 import { uploadFile } from "./api"
@@ -89,7 +89,7 @@ export function useDraftKey(key: string | undefined): string {
   return key ?? own
 }
 
-/** A file already uploaded (a taken-back message's, a failed send's), as the tray shows it. */
+/** A file already uploaded, as the draft tray shows it. */
 export function uploadedFile(a: Attachment): PendingFile {
   return { key: nextFileKey++, name: a.name, size: a.size, mime: a.mime, preview: null, status: "done", attachment: a }
 }
@@ -180,8 +180,8 @@ export function clearDraft(key: string) {
 }
 
 /**
- * Put text (and uploaded files) back in `key`'s draft ahead of what's there: a queued message taken back, or another
- * part of the app prefilling a box. Returns Undo: the draft as it was, unless it has changed since.
+ * Prefill `key`'s draft with text and uploaded files ahead of what's there.
+ * Returns Undo, which restores the previous draft text and removes the added files if the text still matches.
  */
 export function prependDraft(key: string, text: string, attachments: Attachment[] = []): () => void {
   const before = readDraft(key)

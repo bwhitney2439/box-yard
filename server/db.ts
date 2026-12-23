@@ -1354,6 +1354,69 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX owner_questions_open ON owner_questions(state, project_id);
   `,
+  `
+  -- The model a turn's CLI said it runs on (Claude Code's init line, Codex's thread, Cursor's init): the real model
+  -- behind an alias ("opus" → "claude-opus-5-5") or a harness's own default. model stays what the turn asked for.
+  -- NULL until the CLI says, and on every older turn (Task.turnModel then shows what it asked for).
+  ALTER TABLE task_turns ADD COLUMN ran_model TEXT;
+  `,
+  `
+  -- A turn on this computer that waits for its sub-tasks in wait_for_subtasks gives its slot to them meanwhile
+  -- (TaskManager.parkForSubtasks), so a parent can't hold the slots its sub-tasks need. parked_turn_id: that turn
+  -- while it waits (it holds no slot while it equals current_turn_id, so a value left from an ended turn never
+  -- counts); park_wait_id: the runner's wait, named in the file that hands the slot back; parked_at: when it started
+  -- waiting; park_resume 1: its wait is over and it asks for a slot back.
+  ALTER TABLE tasks ADD COLUMN parked_turn_id TEXT;
+  ALTER TABLE tasks ADD COLUMN park_wait_id TEXT;
+  ALTER TABLE tasks ADD COLUMN parked_at INTEGER;
+  ALTER TABLE tasks ADD COLUMN park_resume INTEGER NOT NULL DEFAULT 0;
+  `,
+  `
+  -- The pull request a task reviews (shared/reviewPr.ts), never its own PR (pr_url): review_pr_url its canonical URL,
+  -- review_pr_state its state as GitHub last said (NULL until asked), review_pr_head its head branch, which Box Yard
+  -- never pushes to or takes the task's own PR from.
+  ALTER TABLE tasks ADD COLUMN review_pr_url TEXT;
+  ALTER TABLE tasks ADD COLUMN review_pr_state TEXT;
+  ALTER TABLE tasks ADD COLUMN review_pr_head TEXT;
+  `,
+  `
+  -- A thread's own harness, model and effort (server/sideThreads.ts threadPicks): NULL follows its chat (and Settings ›
+  -- Quick questions). Changed in the thread's box, they apply from its next turn. session_cli: the CLI its session was
+  -- made on, so a thread switched to another harness starts a new session (with its messages so far) instead of
+  -- resuming one that CLI can't read. NULL on threads from before.
+  ALTER TABLE side_threads ADD COLUMN harness TEXT;
+  ALTER TABLE side_threads ADD COLUMN model TEXT;
+  ALTER TABLE side_threads ADD COLUMN effort TEXT;
+  ALTER TABLE side_threads ADD COLUMN session_cli TEXT;
+  `,
+  `
+  -- Schedules are gone: recurring work is a hook with the "time" trigger (shared/hooks.ts). cron: its 5-field cron
+  -- expression (shared/cron.ts), timezone: the IANA zone it's read in, next_run_at: when it fires next (NULL while it's
+  -- off), moved forward by compare-and-set so a due time fires once. NULL on every other trigger.
+  ALTER TABLE hooks ADD COLUMN cron TEXT;
+  ALTER TABLE hooks ADD COLUMN timezone TEXT;
+  ALTER TABLE hooks ADD COLUMN next_run_at INTEGER;
+  CREATE INDEX hooks_due ON hooks(next_run_at) WHERE next_run_at IS NOT NULL;
+  -- Hooks on the removed schedule.run_finished trigger, or that only watch tasks a schedule started, can't fire any
+  -- more: they're turned off and renamed so their owner sees why (a schedule.run_finished one now reads task.finished).
+  UPDATE hooks SET enabled = 0, trigger = 'task.finished', name = name || ' (schedule trigger removed)'
+    WHERE trigger = 'schedule.run_finished';
+  UPDATE hooks SET enabled = 0, name = name || ' (schedule filter removed)'
+    WHERE EXISTS (SELECT 1 FROM json_each(hooks.filters_json, '$.sources') WHERE value = 'schedule');
+  -- tasks.schedule_id stays (old tasks keep it), but nothing reads it.
+  DROP TABLE IF EXISTS schedule_runs;
+  DROP TABLE IF EXISTS schedules;
+  `,
+  `
+  -- The side thread a run was for (server/sideThreads.ts): a thread's runs stay its chat's spend (source and project_id,
+  -- so COORDINATOR_USAGE_WHERE / CAPTAIN_USAGE_WHERE are unchanged), and thread_id gives the thread its own breakdown
+  -- (Store.threadSpend). Older thread runs are matched by their session: each thread's session is its own (a fork, a
+  -- fresh one, or Codex's), though one switched to another harness had an earlier session that is no longer on its row.
+  ALTER TABLE claude_usage ADD COLUMN thread_id TEXT;
+  CREATE INDEX claude_usage_thread ON claude_usage(thread_id, started_at) WHERE thread_id IS NOT NULL;
+  UPDATE claude_usage SET thread_id = (SELECT s.id FROM side_threads s WHERE s.session_id = claude_usage.session_id LIMIT 1)
+    WHERE run_kind = 'thread' AND session_id IS NOT NULL;
+  `,
 ]
 
 export function openDb(dataDir: string, file = "box-yard.sqlite"): DB {

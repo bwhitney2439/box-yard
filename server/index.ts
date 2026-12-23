@@ -24,13 +24,15 @@ const yard = createBoxYard(config)
 
 const server = yard.app.listen(config.port, config.host, async () => {
   const runner = yard.setup.runnerChoice()
+  // Before onboarding's first step nothing is added yet: the page asks for it, so there's nothing to check here.
+  const chosen = yard.setup.status().plugins.chosen
   // Agents on this computer: look at its claude first, so a missing or signed-out one is named here, not in a failed task.
-  const local = runner === "local" ? await yard.setup.refreshLocal().then(() => yard.setup.runnerProblem("local")) : null
+  const local = runner === "local" && chosen ? await yard.setup.refreshLocal().then(() => yard.setup.runnerProblem("local")) : null
   console.log(`\n  Box Yard is running on:`)
   for (const u of listenUrls(config.host, config.port)) console.log(`    ${`${u.label}:`.padEnd(11)} ${u.url}`)
   if (isLoopback(config.host)) console.log(`  (this computer only: set BOXYARD_PASSWORD to open it to your network and Tailscale)`)
   else if (!config.password) console.log(`  ! No BOXYARD_PASSWORD (BOXYARD_ALLOW_OPEN=1): anyone who can reach these addresses can use Box Yard.`)
-  console.log(`  agents run on: ${runner ? RUNNER_PHRASE[runner] : "not chosen yet"} (Settings › Credentials) · data: ${config.dataDir}`)
+  console.log(`  agents run on: ${!chosen ? "not chosen yet (open Box Yard to pick harnesses and box providers)" : runner ? RUNNER_PHRASE[runner] : "not chosen yet"} (Settings › Plugins) · data: ${config.dataDir}`)
   if (runner !== "local") console.log(`  boxes: ${config.provider} (default max ${config.maxBoxes} boxes × ${config.slotsPerBox} tasks at once)`)
   if (local) console.log(`  ! ${local}. Tasks on this computer can't start until then; open Box Yard to finish setup or pick another runner.`)
   const claudeLogin = yard.setup.localCheck()?.claudeLogin === true

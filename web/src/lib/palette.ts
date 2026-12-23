@@ -1,5 +1,5 @@
 // Items for the command palette (Cmd+K), built from data the app already has. Ranking lives in paletteRank.ts.
-import type { Artifact, BoxInfo, Project, Schedule, Task, TaskStatus } from "../../../shared/types"
+import type { Artifact, BoxInfo, Project, Task, TaskStatus } from "../../../shared/types"
 import { badgeStatus, prNumber, prStateOf, type BadgeStatus } from "./prState"
 import type { PreviewItem } from "./filePreview"
 import { projectChatHref, taskSessionHref } from "./navigation"
@@ -8,7 +8,7 @@ import { ALIASES as SETTINGS_ALIASES, SETTINGS_SECTIONS, settingsPath, type Sett
 import { taskTree } from "./subtaskSearch"
 import type { BarPins } from "./projectBar"
 
-export type PaletteKind = "action" | "page" | "setting" | "task" | "pr" | "project" | "schedule" | "artifact" | "box"
+export type PaletteKind = "action" | "page" | "setting" | "task" | "pr" | "project" | "artifact" | "box"
 
 /** Dialogs the palette opens itself instead of navigating, and what it does in place (a project's pin in the sidebar). */
 export type PaletteCommand = "settings" | "new-task" | "new-project" | "coordinator" | "shortcuts" | "pin-project" | "unpin-project"
@@ -80,7 +80,6 @@ const STATUS_WORDS: Record<TaskStatus, string> = {
 export interface PaletteData {
   tasks?: Task[]
   projects?: Project[]
-  schedules?: Schedule[]
   artifacts?: Artifact[]
   boxes?: BoxInfo[]
   /** The sidebar's pins (lib/projectBar.ts), so each project has its Pin or its Unpin. */

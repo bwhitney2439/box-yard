@@ -6,7 +6,7 @@ import { AlertTriangle } from "lucide-react"
 import { EFFORTS } from "../../../shared/types"
 import { EFFORT_LABEL, MODEL_GROUP_LABEL, checkEffort, findModel, type ClaudeModel, type ModelGroup } from "../../../shared/models"
 import { CODEX_MODELS, CODEX_EFFORTS, isOpenAiModel, type AgentCli } from "../../../shared/agentCli"
-import { useModels } from "../lib/queries"
+import { useCodexModels, useModels } from "../lib/queries"
 import { LineIcon, Select, cx, inputClass } from "./ui"
 
 const CUSTOM = "\u0000custom"
@@ -127,13 +127,14 @@ export function EffortPicker({
 }) {
   const models = useModels()
   const codex = (cli ?? (isOpenAiModel(model) ? "codex" : "claude")) === "codex"
-  const m = codex ? CODEX_MODELS.find((m) => m.id === model) : findModel(models, model)
+  const catalog = useCodexModels(codex).data
+  const m = codex ? (catalog?.models ?? CODEX_MODELS).find((m) => model ? m.id === model : m.isDefault) : findModel(models, model)
   const level = effective ?? value
   const supported = (effort: string) => !m || (m.efforts as readonly string[]).includes(effort)
   const check = codex
-    ? supported(level) || level === "orchestrator" ? { ok: true } : { ok: false, message: `${m!.label} does not support ${level}. This saved choice is kept; select a supported effort before running.` }
+    ? !level || supported(level) || level === "orchestrator" ? { ok: true } : { ok: false, message: `${m!.label} does not support ${level}. This saved choice is kept; select a supported effort before running.` }
     : checkEffort(models, model, level)
-  const levels: readonly string[] = codex ? CODEX_EFFORTS : EFFORTS
+  const levels: readonly string[] = codex ? catalog?.source === "cli" && m ? m.efforts : CODEX_EFFORTS : EFFORTS
   return (
     <div className={cx("space-y-1.5", className)}>
       <Select id={id} className="w-full" value={value} disabled={disabled} aria-label={ariaLabel} onChange={(e) => onChange(e.target.value)} data-testid={testId}>

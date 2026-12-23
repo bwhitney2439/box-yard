@@ -1,5 +1,5 @@
 // Seeds a mock data dir with months of usage, for timing the Usage modal against a real server
-// (scripts/perf/usage-modal.mjs): projects, schedules and thousands of done tasks; their turns, each on a box; a
+// (scripts/perf/usage-modal.mjs): projects and thousands of done tasks; their turns, each on a box; a
 // claude_usage row per turn plus Captain and Coordinator runs, with sessions' running totals (and a few dips, so the
 // repricing path runs); logins; Upstash boxes metered every 20 s while up, with their box history; and two RunPod
 // pods. Deterministic: the same flags seed the same rows. It never touches a data dir that already has a database.
@@ -80,14 +80,12 @@ let intervalCount = 0
 db.transaction(() => {
   const p = db.prepare("INSERT INTO projects (id, name, repo, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
   for (const x of projects) p.run(x.id, x.name, `owner/${x.name}`, start, start)
-  const s = db.prepare("INSERT INTO schedules (id, project_id, name, cron, timezone, prompt, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-  for (let i = 0; i < 4; i++) s.run(`sch_usage${i}x`, projects[i]!.id, `Nightly ${i}`, "0 3 * * *", "UTC", "run", start, start)
   const l = db.prepare("INSERT INTO agent_logins (id, harness, label, kind, ciphertext, fingerprint, last4, position, created_at, updated_at) VALUES (?, 'claude', ?, 'oauth', '', ?, ?, ?, ?, ?)")
   logins.forEach((id, i) => l.run(id, ["Main", "Second", "Third"][i], `fp${i}`, `00${i}${i}`, i, start, start))
 
   const task = db.prepare(
-    `INSERT INTO tasks (id, project_id, title, prompt, status, session_id, schedule_id, created_at, updated_at, last_active_at)
-     VALUES (?, ?, ?, ?, 'done', ?, ?, ?, ?, ?)`,
+    `INSERT INTO tasks (id, project_id, title, prompt, status, session_id, created_at, updated_at, last_active_at)
+     VALUES (?, ?, ?, ?, 'done', ?, ?, ?, ?)`,
   )
   const touch = db.prepare("UPDATE tasks SET updated_at = ?, last_active_at = ? WHERE id = ?")
   const turn = db.prepare("INSERT INTO task_turns (id, task_id, turn_index, model, status, started_at, finished_at, cost_usd, login_id, box_id) VALUES (?, ?, ?, ?, 'done', ?, ?, ?, ?, ?)")
@@ -123,7 +121,7 @@ db.transaction(() => {
     const model = pick(models)
     const login = rand() < 0.2 ? null : pick(logins)
     const title = `Task ${i}: ${pick(["fix", "add", "speed up", "rework", "test", "document"])} the ${pick(["sidebar", "usage modal", "composer", "box meter", "scheduler", "captain", "palette", "archive", "preview"])}`
-    task.run(id, project.id, title, "do it", session.id, i % 9 === 0 ? `sch_usage${i % 4}x` : null, created, created, created)
+    task.run(id, project.id, title, "do it", session.id, created, created, created)
     let at = created
     const turns = Math.max(1, Math.round(turnsPerTask * (0.3 + rand() * 1.4)))
     for (let k = 0; k < turns && at < now - MIN; k++) {

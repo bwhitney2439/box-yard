@@ -308,8 +308,8 @@ function RailTree({ id, captain, title, anchor, takeFocus, onClose }: {
     return under ? { selected: null, behind: null, inside: taskKey(under, "project") } : { selected: taskKey(newest, "project"), behind: null, inside: null }
   }, [groups, folds, newest])
   // As a pick in the sidebar: the picked task's box takes the focus (lib/chatSwitch.ts).
-  const pick = useCallback((taskId: string, _spot: unknown, e?: MouseEvent<HTMLElement>) => {
-    setPickedRow(taskId, "project")
+  const pick = useCallback((taskId: string, e?: MouseEvent<HTMLElement>) => {
+    setPickedRow(taskId)
     openTask(taskId)
     onClose(false)
     if (pickFocusesComposer(e?.nativeEvent)) focusComposer(taskId)

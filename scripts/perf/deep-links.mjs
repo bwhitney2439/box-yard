@@ -9,14 +9,13 @@ assert.equal((await (await fetch(`${base}/api/health`)).json()).mock, true, 'Use
 const settings = await (await fetch(`${base}/api/agent-settings`)).json()
 const now = Date.now()
 const project = { id: 'prj_links01', name: 'box-yard', repo: 'acme/box-yard', description: 'Chat navigation', baseBranch: 'main', runner: 'box', identityId: 'default', envKeys: [], notes: [], docker: { image: null, dockerfile: null }, gpuMachine: { gpuTypes: [], cloud: null, minRamGb: null, minVcpus: null }, updatedAt: now }
-const makeTask = (id, title) => ({ id, title, projectId: project.id, prompt: 'Keep every conversation in place.', status: 'working', agentCli: 'codex', sessionId: 'demo', boxId: null, branch: null, prUrl: null, prState: null, prMergedAt: null, previews: [], question: null, summary: null, error: null, waitReason: null, turnCount: 3, pendingCount: 0, lastArchivedAt: null, scheduleId: null, outcome: null, contextTokens: null, contextWindow: null, compactPending: false, compacting: false, model: null, effort: null, claudeCostUsd: 0, claudeTokens: 0, routingRule: null, routingReason: null, createdAt: now - 3600000, updatedAt: now })
+const makeTask = (id, title) => ({ id, title, projectId: project.id, prompt: 'Keep every conversation in place.', status: 'working', agentCli: 'codex', sessionId: 'demo', boxId: null, branch: null, prUrl: null, prState: null, prMergedAt: null, previews: [], question: null, summary: null, error: null, waitReason: null, turnCount: 3, pendingCount: 0, lastArchivedAt: null, outcome: null, contextTokens: null, contextWindow: null, compactPending: false, compacting: false, model: null, effort: null, claudeCostUsd: 0, claudeTokens: 0, routingRule: null, routingReason: null, createdAt: now - 3600000, updatedAt: now })
 const tasks = [makeTask('task_links01', 'Keep chat context while opening links'), makeTask('task_links02', 'Review the navigation checks')]
-const links = '[Open navigation task](/tasks/task_links02) · [Project Captain](/projects/prj_links01) · [Daily checks](/schedules#sch_links01) · [Navigation report](/artifacts/art_links01/report.md)'
+const links = '[Open navigation task](/tasks/task_links02) · [Project Captain](/projects/prj_links01) · [Navigation report](/artifacts/art_links01/report.md)'
 const messages = Array.from({ length: 32 }, (_, i) => [
   { id: `msg_user${i}`, role: 'user', content: `Check ${i + 1}: can I follow a link and return to this conversation?`, meta: null, createdAt: now - (64 - i * 2) * 60000 },
   { id: `msg_reply${i}`, role: 'assistant', content: `Checked the chat links at phone and desktop widths. The conversation stays available while you review related work.\n\n${links}\n\nYour place in this thread and your unsent reply should be here when you come back.`, meta: null, createdAt: now - (63 - i * 2) * 60000 },
 ]).flat()
-const schedule = { id: 'sch_links01', name: 'Daily navigation checks', target: 'project', projectId: project.id, cron: '0 9 * * *', timezone: 'UTC', enabled: true, prompt: 'Check task links and report any navigation regressions.', runCount: 0, catchUp: 'once', allowOverlap: false, createdAt: now, updatedAt: now }
 const captain = { busy: false, usage: { tokens: 12000, window: 1000000, updatedAt: now }, compacting: false, compactQueued: false, error: null }
 await fs.mkdir(out, { recursive: true })
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--mute-audio'] })
@@ -42,7 +41,6 @@ try {
         else if (/^\/api\/tasks\/[^/]+$/.test(path)) json = tasks.find((t) => path.endsWith(t.id))
         else if (path.endsWith('/messages') || path === '/api/chat') json = messages
         else if (path.endsWith('/captain')) json = captain
-        else if (path === '/api/schedules') json = [schedule]
         else if (['/api/health', '/api/me', '/api/settings', '/api/orchestrator', '/api/setup', '/api/models', '/api/tts', '/api/cloud'].includes(path)) return r.continue()
         else json = []
         return r.fulfill({ json })
@@ -165,13 +163,8 @@ try {
         const captainPanel = page.getByRole('dialog', { name: 'box-yard Captain', exact: true })
         await captainPanel.waitFor()
         if (zoom === 1 && [400, 1440].includes(width)) await page.screenshot({ path: `${out}/project-${width}.png` })
-        await captainPanel.getByRole('link', { name: 'Daily checks', exact: true }).nth(2).click()
-        const schedulePanel = page.getByRole('dialog', { name: schedule.name, exact: true })
-        await schedulePanel.getByText(schedule.prompt, { exact: true }).waitFor()
-        assert.equal(await page.getByRole('dialog').count(), 1)
-        if (zoom === 1 && [400, 1440].includes(width)) await page.screenshot({ path: `${out}/schedule-${width}.png` })
         await page.keyboard.press('Escape')
-        await schedulePanel.waitFor({ state: 'hidden' })
+        await captainPanel.waitFor({ state: 'hidden' })
         await open.click()
         await firstTask.waitFor()
         await firstTask.getByRole('link', { name: 'Navigation report', exact: true }).nth(2).click()

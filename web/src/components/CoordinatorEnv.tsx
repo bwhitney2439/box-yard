@@ -73,7 +73,7 @@ export function CoordinatorEnvRow({ fid, codex }: { fid: (k: string) => string; 
       help={<>The Coordinator’s own env vars, like a project’s. A Claude token here picks the Claude subscription it runs on, from its next run.</>}
       more={
         <>
-          Its <code>claude</code> runs and side threads get every var here. A Claude token ({CLAUDE_CREDENTIAL_VARS.join(", ")}; the first one set wins, like a task’s) logs it in instead of a rotation login or <SettingsLink section="credentials">Settings › Credentials</SettingsLink>. Values are write-only: they never come back to this page and are redacted from transcripts. Codex runs don’t get them.
+          Its <code>claude</code> runs and threads get every var here. A Claude token ({CLAUDE_CREDENTIAL_VARS.join(", ")}; the first one set wins, like a task’s) logs it in instead of a rotation login or <SettingsLink section="credentials">Settings › Credentials</SettingsLink>. Values are write-only: they never come back to this page and are redacted from transcripts. Codex runs don’t get them.
         </>
       }
       changed={dirty}

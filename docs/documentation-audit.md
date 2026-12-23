@@ -32,7 +32,7 @@ All 43 pre-existing documentation files are listed below, including instructions
 | [docs/codex.md](../docs/codex.md) | Compared with server/codex.ts, server/credentials.ts, server/chatAgent.ts and runner/box-runner.mjs; installation coverage and token-refresh wording corrected. |
 | [docs/compaction-history.md](../docs/compaction-history.md) | Compared with compactionIndex, taskCompactionHistory, manager MCP tools and runner; bounded access/privacy claims retained. |
 | [docs/composer-send-to.md](../docs/composer-send-to.md) | Compared with Composer, sendTo helpers, existing tests and browser-check argv; no changes. |
-| [docs/connectors.md](../docs/connectors.md) | Compared with shared/connectors.ts, server/connectors/* and Gmail server; corrected runner coverage, owner language and HTTPS proxy trust setup. |
+| [docs/connectors.md](../docs/connectors.md) | Compared with shared/connectors.ts and server/connectors/*; corrected runner coverage, owner language and HTTPS proxy trust setup. |
 | [docs/cursor.md](../docs/cursor.md) | Compared with server/cursor.ts, shared/agentCli.ts, runner and credential selection; corrected manager read-tool claims and worker coverage. |
 | [docs/days-history.md](../docs/days-history.md) | Compared with transcriptHistory, history API, build info and Days navigation; retained historical diagnosis. |
 | [docs/daytona.md](../docs/daytona.md) | Compared with provider/API/shared defaults and smoke script; refreshed official credit/quota references, qualified pricing and permissions. |
@@ -49,18 +49,18 @@ All 43 pre-existing documentation files are listed below, including instructions
 | [docs/perf/server-event-loop.md](../docs/perf/server-event-loop.md) | Compared with server/db.ts statement cache and linked benchmark scripts; historical profile retained, not remeasured. |
 | [docs/runpod.md](../docs/runpod.md) | Compared with REST v2 client, shared defaults, watchdog and smoke script; clarified termination, snapshot prices and paid-check approval. |
 | [docs/task-continuation.md](../docs/task-continuation.md) | Compared with TaskManager.continue, handoff/restore code and existing continuation tests; no changes. |
-| [docs/testing.md](../docs/testing.md) | Compared with package scripts, Vitest config, testTiers, testLock and scheduler schemas; preserved gate, clarified daily schedule example and timezone. |
+| docs/testing.md (since removed, with the test suite) | Compared with package scripts, Vitest config, testTiers, testLock and scheduler schemas; preserved gate, clarified daily schedule example and timezone. |
 | [docs/vast.md](../docs/vast.md) | Compared with API/provider/shared defaults and smoke script; marked offer prices and scoped provisioning as unverified without approved live checks. |
 | [licenses/lucide.txt](../licenses/lucide.txt) | Bundled notice version matches installed lucide-react 1.61.0; licence text preserved. |
 | [web/src/fonts/OFL-Sora.txt](../web/src/fonts/OFL-Sora.txt) | Bundled Sora font licence; attribution/text preserved. |
 
 ## Examples, configuration and linked scripts
 
-Also inspected `.env.example`, `docs/routing.example.yaml`, `package.json`, `package-lock.json`, `Dockerfile`, `docker-compose.yml`, `docker/Dockerfile`, `docker/gitconfig`, `runpod/Dockerfile`, and provider initialization/watchdog scripts. Environment examples now match the pool ceiling (50), idle retirement (30 minutes), trusted-origin replacement semantics and neutral git author examples. Token setup recommends separate credentials restricted to each project’s single repository.
+Also inspected `.env.example`, `package.json`, `package-lock.json`, `Dockerfile`, `docker-compose.yml`, `docker/Dockerfile`, `docker/gitconfig`, `runpod/Dockerfile`, and provider initialization/watchdog scripts. Environment examples now match the pool ceiling (50), idle retirement (30 minutes), trusted-origin replacement semantics and neutral git author examples. Token setup recommends separate credentials restricted to each project’s single repository.
 
 The linked script paths were checked against tracked files and their command-line parsing, including `yard`, deploy/snapshot/password/yardctl scripts, fake CLIs, provider smoke scripts, Codex protocol/runner checks, UI checks and the performance scripts. The two history benchmark scripts now select the explicit Jump to day control, while retaining compatibility with historical date-button activation. Shell entry points were syntax-checked without executing provisioning, installation, login or destructive commands. Placeholder paths, API payload sketches and PR-template placeholders are examples, not runnable commands verbatim.
 
-`docs/routing.example.yaml` was parsed with `yaml` and accepted by the exported `routingConfigSchema` in `server/routing.ts`. All literal `npm run` script names resolve in `package.json`. Markdown relative links, anchors and explicit repository source/script path mentions were checked. Historical commit IDs, legacy `boxyard/*` branches and `refs/boxyard/wip` recovery refs are intentional history/mechanism names; no retired repository URL was found. Public links and examples use Box Yard / `AgentSystemLabs/box-yard`.
+All literal `npm run` script names resolve in `package.json`. Markdown relative links, anchors and explicit repository source/script path mentions were checked. Historical commit IDs, legacy `boxyard/*` branches and `refs/boxyard/wip` recovery refs are intentional history/mechanism names; no retired repository URL was found. Public links and examples use Box Yard / `AgentSystemLabs/box-yard`.
 
 ## Main corrections
 

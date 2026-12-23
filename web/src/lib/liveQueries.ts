@@ -7,7 +7,7 @@ import { hashKey, type Query, type QueryKey, type QueryClient } from "@tanstack/
 import { placeMessage } from "./queued"
 
 /** First key segments of the lists stream.ts keeps current. */
-const STREAMED = new Set(["tasks", "projects", "chat", "task-messages", "task-queue", "captain-messages", "artifacts", "boxes", "schedules", "schedule-runs"])
+const STREAMED = new Set(["tasks", "projects", "chat", "task-messages", "task-queue", "captain-messages", "artifacts", "boxes"])
 /**
  * Message logs among them: the server broadcasts every message it writes or changes, so the cached copy doesn't go
  * stale on a timer either, and reopening a task (or the Coordinator after a Captain) shows it without a refetch.

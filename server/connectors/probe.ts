@@ -8,7 +8,7 @@ import type { Connector, ConnectorTest, ConnectorTool } from "../../shared/conne
 
 /** What a connector signs in with, for one connection: never stored, never logged. */
 export interface ConnectorCreds {
-  /** The token (or OAuth access token): a header for a remote server, `tokenEnv` for a command. */
+  /** The token: a header for a remote server, `tokenEnv` for a command. */
   token: string | null
   /** A command's secret env vars. */
   env: Record<string, string>
@@ -16,7 +16,7 @@ export interface ConnectorCreds {
 
 export interface ProbeResult {
   test: ConnectorTest
-  /** The server turned the credentials down (401/403): sign in again, or a new token. */
+  /** The server turned the credentials down (401/403): it needs a new token. */
   unauthorized: boolean
 }
 
@@ -43,8 +43,6 @@ export async function probeConnector(
     redact: (text: string) => string
     timeoutMs?: number
     now?: () => number
-    /** What runs in place of a command connector's own command: a server Box Yard ships (server/connectors/builtin.ts). */
-    command?: { command: string; args: string[] }
   },
 ): Promise<ProbeResult> {
   const at = o.now?.() ?? Date.now()
@@ -52,8 +50,7 @@ export async function probeConnector(
   let stderr = ""
   let transport: Transport
   if (c.kind === "stdio") {
-    const run = o.command ?? { command: c.command!, args: c.args }
-    const t = new StdioClientTransport({ command: run.command, args: run.args, env: commandEnv(c, creds), cwd: os.tmpdir(), stderr: "pipe" })
+    const t = new StdioClientTransport({ command: c.command!, args: c.args, env: commandEnv(c, creds), cwd: os.tmpdir(), stderr: "pipe" })
     t.stderr?.on("data", (d: Buffer) => (stderr = (stderr + d.toString()).slice(-2000)))
     transport = t
   } else if (c.kind === "sse") {

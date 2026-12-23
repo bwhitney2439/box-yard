@@ -55,7 +55,7 @@ export const composerChord = (mac: boolean): Chord => [capsFor(mac).alt, capsFor
 
 export const sendToChord = (mac: boolean): Chord => [capsFor(mac).mod, capsFor(mac).shift, "Enter"]
 
-/** Voice on or off: ⌥⇧V / Alt+Shift+V (components/VoiceControl.tsx). */
+/** Voice on or off: ⌥⇧V / Alt+Shift+V (components/VoiceControl.tsx, a row in the Coordinator's ⋯). */
 export const voiceChord = (mac: boolean): Chord => [capsFor(mac).alt, capsFor(mac).shift, "V"]
 
 /** The dictation setting as key caps (lib/dictation.ts), or null when it's off. */

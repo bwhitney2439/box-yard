@@ -55,8 +55,10 @@
 // without printing anything, as a warm process that crashed between turns would (server/warmClaude.ts).
 // FAKE_CLAUDE_GATE (env) holds each turn until a test says how it ends; see worker().
 // With no marker the worker writes a file, publishes it, and calls finish (it rests, ready for review: only Cody marks
-// a task done). [noop] calls finish with outcome "noop" (a quiet schedule run), even alongside [ask] or [fail].
+// a task done). [noop] calls finish with outcome "noop" (a quiet time-hook run), even alongside [ask] or [fail].
 // [pr] ends the turn without finish, like an agent that opened a PR and waits for review.
+// [gh-pr:<owner>/<repo>#<n>] opens that PR from the shell as `gh pr create` does (a Bash call whose result is the PR's
+// URL), and [gh-pr-exists:<owner>/<repo>#<n>] runs into it ("already exists", exit 1); either then ends like [pr].
 // Sub-tasks (server/subtasks.ts): "spawn subtasks: A | B > B1, B2 | C" starts A, B and C with spawn_subtasks (B's
 // prompt starts B1 and B2 of its own; "C {hang}" gives C's prompt the [hang] marker; "D {model=claude-sonnet-5-5} {effort=high}"
 // asks for D's own model and effort, and {agent=codex} its own harness); "use N sub agents" (as Cody would say it) starts N on angles of the topic, the
@@ -199,6 +201,14 @@ const WINDOW = Number(process.env.FAKE_CLAUDE_WINDOW || 200_000)
 // The --model this CLI doesn't know (FAKE_CLAUDE_UNKNOWN_MODELS), or null.
 const UNKNOWN_MODEL = (process.env.FAKE_CLAUDE_UNKNOWN_MODELS ?? "").split(",").includes(flag("--model") ?? "") ? flag("--model") : null
 const PER_TURN = Number(process.env.FAKE_CLAUDE_TOKENS_PER_TURN || 3000)
+// What the init line names, as the real CLI does: an alias as the model it runs now, no --model as its default.
+const FAKE_ALIASES = { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-5-5", fable: "claude-fable-5-2", best: "claude-fable-5-2" }
+const RAN_MODEL = (() => {
+  const m = flag("--model")
+  if (!m) return "claude-opus-5-5"
+  const [, base, window = ""] = /^(.*?)(\[[^\]]*\])?$/.exec(m)
+  return `${FAKE_ALIASES[base] ?? base}${window}`
+})()
 // The summary lists the live tasks Box Yard gave it, like a real one would.
 const liveTasks = (prompt) => /Live task state from Box Yard[^\n]*\n((?:- .*\n?)+)/.exec(prompt)?.[1]?.trim()
 const fmt = (n) => (n >= 1e6 ? `${n / 1e6}m` : n >= 1e3 ? `${Math.round(n / 100) / 10}k` : String(n))
@@ -566,16 +576,18 @@ async function orchestrator(mcp, prompt) {
     const r = await useTool(mcp, "create_task", { project: m[1].trim(), title: m[2].trim(), prompt: (m[3] ?? m[2]).trim() })
     lines.push(r.startsWith("{") ? `Started task **${m[2].trim()}** in ${m[1].trim()}.` : `Couldn't start that task: ${r}`)
   }
-  const scheduleRe = /^schedule\s+([\w .-]+?)\s+"([^"]+)":\s*(.+?)(?:\s+--\s+(.+))?$/gim
-  while ((m = scheduleRe.exec(text))) {
-    const r = await useTool(mcp, "create_schedule", { project: m[1].trim(), cron: m[2], name: m[3].trim(), prompt: (m[4] ?? m[3]).trim() })
-    lines.push(r.startsWith("{") ? `Scheduled **${m[3].trim()}** in ${m[1].trim()} (\`${m[2]}\`).` : `Couldn't create that schedule: ${r}`)
+  // A project time hook that starts a task each run: `every <project> "<cron>": <name> -- <prompt>`
+  const everyRe = /^every\s+([\w .-]+?)\s+"([^"]+)":\s*(.+?)(?:\s+--\s+(.+))?$/gim
+  while ((m = everyRe.exec(text))) {
+    const name = m[3].trim()
+    const r = await useTool(mcp, "create_hook", { project: m[1].trim(), name, trigger: "time", cron: m[2], action: "create_task", task_title: name, prompt: (m[4] ?? m[3]).trim(), enabled: true })
+    lines.push(r.startsWith("{") ? `Made the time hook **${name}** in ${m[1].trim()} (\`${m[2]}\`).` : `Couldn't create that time hook: ${r}`)
   }
-  // Orchestrator schedule (no project): `oschedule "<cron>": <name> -- <prompt>`
-  const oscheduleRe = /^oschedule\s+"([^"]+)":\s*(.+?)(?:\s+--\s+(.+))?$/gim
-  while ((m = oscheduleRe.exec(text))) {
-    const r = await useTool(mcp, "create_schedule", { cron: m[1], name: m[2].trim(), prompt: (m[3] ?? m[2]).trim() })
-    lines.push(r.startsWith("{") ? `Scheduled **${m[2].trim()}** for the orchestrator (\`${m[1]}\`).` : `Couldn't create that schedule: ${r}`)
+  // A global time hook that messages the Coordinator: `oevery "<cron>": <name> -- <prompt>`
+  const oeveryRe = /^oevery\s+"([^"]+)":\s*(.+?)(?:\s+--\s+(.+))?$/gim
+  while ((m = oeveryRe.exec(text))) {
+    const r = await useTool(mcp, "create_hook", { name: m[2].trim(), trigger: "time", cron: m[1], action: "message_coordinator", prompt: (m[3] ?? m[2]).trim(), enabled: true })
+    lines.push(r.startsWith("{") ? `Made the time hook **${m[2].trim()}** for the Coordinator (\`${m[1]}\`).` : `Couldn't create that time hook: ${r}`)
   }
   const captainRe = /^(ask|tell) captain\s+([\w .-]+?):\s*(.+)$/gim
   while ((m = captainRe.exec(text))) {
@@ -587,8 +599,8 @@ async function orchestrator(mcp, prompt) {
     await useTool(mcp, "wait_for_captain", { project: m[1].trim(), timeout_seconds: 30 })
     lines.push(`The ${m[1].trim()} Captain is done.`)
   }
-  if ((m = text.match(/^delete schedule\s+(.+?)\s*$/im))) {
-    lines.push(await useTool(mcp, "delete_schedule", { schedule: m[1] }))
+  if ((m = text.match(/^delete hook\s+(.+?)\s*$/im))) {
+    lines.push(await useTool(mcp, "delete_hook", { hook: m[1] }))
   }
   // Cody's messages forwarded from a task's chat (TaskManager.forwardToCaptain): the task's queue comes with each.
   const forwardRe = /^\[From [^\n]+?, sent from the chat of task .*?\((task_[\w-]+)\)[^\n]*\]\n([\s\S]*?)(?=\n\[From |(?![\s\S]))/gm
@@ -614,7 +626,7 @@ async function orchestrator(mcp, prompt) {
     lines.push(
       tasks.length ? `Here's the yard:\n${tasks.map((t) => `- **${t.title}** (${t.project}): ${t.status}`).join("\n")}` : "No tasks yet.",
       "",
-      "_This is the mock Claude. Try `create project demo`, then `task demo: Write a haiku -- write a haiku about boxes [artifact]`, or `schedule demo \"*/5 * * * *\": Haiku drop -- write a haiku [artifact]`._",
+      "_This is the mock Claude. Try `create project demo`, then `task demo: Write a haiku -- write a haiku about boxes [artifact]`, or `every demo \"*/5 * * * *\": Haiku drop -- write a haiku [artifact]`._",
     )
   }
   if (/\[slow\]/i.test(text)) await sleep(2000)
@@ -711,6 +723,16 @@ async function worker(mcp, prompt) {
   await say("Looking at the task. (mock Claude)")
   out({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "t0", name: "Bash", input: { command: "ls" } }] } })
   await fold()
+  const ghPr = prompt.match(/\[gh-pr(-exists)?:([\w.-]+)\/([\w.-]+)#(\d+)\]/i)
+  if (ghPr) {
+    const url = `https://github.com/${ghPr[2]}/${ghPr[3]}/pull/${ghPr[4]}`
+    const exists = Boolean(ghPr[1])
+    out({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "tpr", name: "Bash", input: { command: 'git push -u origin HEAD && gh pr create --title "Mock change" --body "Made by the mock agent."' } }] } })
+    // What gh prints without a terminal: the URL alone on stdout, or the existing PR's after "already exists" on stderr.
+    const content = exists ? `Exit code 1\na pull request for branch "mock" into branch "main" already exists:\n${url}` : `${url}\n`
+    out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tpr", content, ...(exists ? { is_error: true } : {}) }] } })
+    await fold()
+  }
 
   const merge = prompt.match(/Merge your pull request #(\d+)/i)
   if (merge && process.env.FAKE_GH_STATE) {
@@ -770,7 +792,7 @@ async function worker(mcp, prompt) {
   // An agent that prints its credentials (the transcript keeps "[redacted]" instead, test/identities.e2e.test.ts).
   if (/\[print-env\]/i.test(prompt)) await say(`My env: GITHUB_TOKEN=${process.env.GITHUB_TOKEN ?? ""} ${Object.entries(process.env).filter(([k]) => /^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)$/.test(k)).map(([k, v]) => `${k}=${v}`).join(" ")}`)
   if (noop) await markNoop()
-  else if (!/\[(ask|preview|pr)\]/i.test(prompt) && !/^Message from agent/m.test(prompt)) {
+  else if (!/\[(ask|preview|pr)\]|\[gh-pr(-exists)?:/i.test(prompt) && !/^Message from agent/m.test(prompt)) {
     await useTool(mcp, "finish", { summary: process.env.FAKE_CLAUDE_WORKER_REPLY || "The mock agent wrote box-yard-demo.md." })
   }
   await fold()
@@ -944,7 +966,7 @@ async function turn(prompt, started) {
       ? "Not logged in · Please run /login"
       : null
   if (loginError) {
-    out({ type: "system", subtype: "init", session_id: session.id, tools: [], model: "fake" })
+    out({ type: "system", subtype: "init", session_id: session.id, tools: [], model: RAN_MODEL })
     out({ type: "result", subtype: "success", is_error: true, result: loginError, session_id: session.id })
     process.exit(1)
   }
@@ -967,11 +989,11 @@ async function turn(prompt, started) {
   try {
     mcp = loadMcp()
     await mcp?.init().catch((err) => {
-      out({ type: "system", subtype: "init", session_id: session.id, tools: [], model: "fake", mcp_servers: [{ name: "boxyard", status: "failed" }] })
+      out({ type: "system", subtype: "init", session_id: session.id, tools: [], model: RAN_MODEL, mcp_servers: [{ name: "boxyard", status: "failed" }] })
       throw err
     })
     // Like the real CLI: init comes once the MCP servers are connected (turn timings read start-up off it).
-    out({ type: "system", subtype: "init", session_id: session.id, tools: [], model: "fake", mcp_servers: mcp ? [{ name: "boxyard", status: "connected" }] : [] })
+    out({ type: "system", subtype: "init", session_id: session.id, tools: [], model: RAN_MODEL, mcp_servers: mcp ? [{ name: "boxyard", status: "connected" }] : [] })
     const isOrchestrator = mcp?.kind === "orchestrator"
     if (/\[autocompact\]/i.test(prompt)) {
       out({ type: "system", subtype: "compact_boundary", session_id: session.id, uuid: randomUUID(), compact_metadata: { trigger: "auto", pre_tokens: session.tokens } })

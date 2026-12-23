@@ -63,7 +63,6 @@ try {
       assert(geometry.every((b) => b.inside && b.width >= 44 && b.height >= 44), JSON.stringify({ tag, geometry }))
       const boxWidth = await input.locator("xpath=ancestor::div[contains(@class, '@container/composer')]").last().evaluate((el) => el.clientWidth)
       const chipsVisible = boxWidth >= (status === "working" ? 18.5 : 15.5) * 16
-      assert.equal(await form.getByTestId("captain-target").isVisible(), chipsVisible, `${tag}: Captain keeps its threshold`)
       assert.equal(await form.getByTestId("task-ask-toggle").isVisible(), chipsVisible, `${tag}: Side question keeps its threshold`)
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${tag}: no horizontal overflow`)
       if ((width === 320 || width === 393) && zoom === 1) await page.screenshot({ path: `${out}/row-${tag}.png` })

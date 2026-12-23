@@ -30,10 +30,14 @@ const FOCUS_RING = "focus-visible:ring-2 focus-visible:ring-yard-500/50 focus-vi
  * it: the card's amber wash over the chat's ground, mixed as the browser blends them. Its padding runs into the card's.
  * A browser holds a sticky box inside its scroller's padding; the row goes down by that padding (--ask-list-pad, set
  * as the card mounts), so nothing shows under it. Not on a screen under 30rem tall (a phone on its side), where the
- * chat can be shorter than the row and the row would cover every choice.
+ * chat can be shorter than the row and the row would cover every choice. Its top padding and the fieldset's pb-1
+ * (QUESTION_ROOM) make the 10px gap above the buttons: the row paints over what's under it, so it starts a little below
+ * the answer box, leaving room for the box's focus ring and bottom border.
  */
 const NAV_ROW =
-  "z-10 -mb-2.5 flex min-w-0 flex-wrap items-center gap-2 pt-2.5 pb-2.5 bg-[color-mix(in_srgb,var(--color-amber-500)_5%,var(--color-zinc-950))] [@media(min-height:30rem)]:sticky bottom-[calc(var(--ask-list-pad,0px)*-1)]"
+  "z-10 -mb-2.5 flex min-w-0 flex-wrap items-center gap-2 pt-1.5 pb-2.5 bg-[color-mix(in_srgb,var(--color-amber-500)_5%,var(--color-zinc-950))] [@media(min-height:30rem)]:sticky bottom-[calc(var(--ask-list-pad,0px)*-1)]"
+/** Room under the answer box, outside the Back and Next row: its focus ring (2px) draws past its edge. */
+const QUESTION_ROOM = "pb-1"
 /** Back and Next: 36px drawn, 44px on a touch screen. No transition: the app has no motion but the working pulse. */
 const NAV_BUTTON = cx(
   "inline-flex h-9 min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg px-3 text-sm font-medium whitespace-nowrap pointer-coarse:h-11 disabled:cursor-not-allowed disabled:opacity-50",
@@ -239,7 +243,7 @@ export const AskQuestions = memo(function AskQuestions({
           </div>
         )}
         <form ref={form} noValidate onKeyDown={onKeyDown} onSubmit={(e) => { e.preventDefault(); submit() }} aria-describedby={hintId}>
-          <fieldset key={step} data-testid="ask-question" data-step={step} className="min-w-0" aria-describedby={error ? errorId : undefined}>
+          <fieldset key={step} data-testid="ask-question" data-step={step} className={cx("min-w-0", QUESTION_ROOM)} aria-describedby={error ? errorId : undefined}>
             <legend className="float-left w-full min-w-0 pt-0.5 pb-2 leading-relaxed wrap-anywhere text-zinc-100 [&_.prose-chat>:first-child]:mt-0! [&_.prose-chat>:last-child]:mb-0!">
               <span className="sr-only">Question {step + 1} of {total}: </span>
               <Markdown>{q.question}</Markdown>

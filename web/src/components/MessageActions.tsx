@@ -15,7 +15,7 @@
 // Selecting text in a long message while its pills or bar are out puts them away: a passage has its own actions, Ask
 // and Create task (SelectionToTask.tsx). All are placed inside the message (no portal) and show and hide at once, with
 // no fade. Text stays selectable: nothing here sets user-select on it or handles a long press. Copy says "Copied" in place.
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from "react"
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from "react"
 import { createPortal } from "react-dom"
 import { Check, Copy, Reply, type LucideIcon } from "lucide-react"
 import { useReplyTo } from "./SideThread"
@@ -23,7 +23,8 @@ import { rejoinListBottom, releaseListBottom } from "./StickyScroll"
 import { copyText } from "../lib/clipboard"
 import { onSuspend } from "../lib/resume"
 import { toast } from "../lib/toast"
-import { COPIED_MS, TAP_AREA, cx } from "./ui"
+import { COPIED_MS, LineIcon, TAP_AREA, cx } from "./ui"
+import { POPOVER_CARD, useAnchoredPlace, useOutsidePress } from "./Popover"
 
 /**
  * The classes for the element a MessageActions sits in (a bubble, a reply, a notice card): the hover group and the
@@ -710,53 +711,49 @@ export interface MenuItem {
   icon: LucideIcon
   label: string
   run: () => void
+  /** A red row (Stop, Delete). */
+  danger?: boolean
+  /** A second, dimmer line under the label. */
+  hint?: string
+  /** Shown but not pickable; the arrow keys skip it. */
+  disabled?: boolean
+  /** It opens a dialog (Details…, Cost breakdown): read out as such. */
+  dialog?: boolean
+  /** A line above it: it starts a group of its own. */
+  divider?: boolean
+  /** After the label, at the row's end: a count. */
+  badge?: ReactNode
+  testId?: string
 }
 
-/** The ··· menu: in a portal (a transcript's scroller would clip it), under the button or above it when there's no room. */
-export function MessageMenu({ trigger, items, onClose, label = "Message actions", className }: { trigger: RefObject<HTMLElement | null>; items: MenuItem[]; onClose: () => void; label?: string; className?: string }) {
+/**
+ * The app's one dropdown menu (···/⋯ everywhere: a message's, a file's, a sidebar row's, a task's and a Captain's
+ * header): in a portal (a transcript's scroller or a header's overflow would clip it), under the button or above it
+ * when there's no room, never wider or taller than the screen (it scrolls). Arrow keys, Home and End move between its
+ * rows, Escape and Tab close it and focus goes back to the button; a press anywhere else closes it. Its rows are 44px to
+ * a finger, and to a mouse too with `tall` (the headers' menus, which a phone and a desktop share).
+ */
+export function MessageMenu({ trigger, items, onClose, label = "Message actions", className, tall = false }: { trigger: RefObject<HTMLElement | null>; items: MenuItem[]; onClose: () => void; label?: string; className?: string; tall?: boolean }) {
   const panel = useRef<HTMLDivElement>(null)
-  const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden" })
+  const anchor = useCallback(() => trigger.current, [trigger])
+  // Its right edge under the button's.
+  const { style } = useAnchoredPlace(anchor, panel, (t, el) => t.right - el.offsetWidth)
   const closeRef = useRef(onClose)
   closeRef.current = onClose
 
-  useLayoutEffect(() => {
-    const place = () => {
-      const t = trigger.current?.getBoundingClientRect()
-      const el = panel.current
-      if (!t || !el) return
-      const vw = document.documentElement.clientWidth || window.innerWidth
-      const left = Math.max(8, Math.min(t.right - el.offsetWidth, vw - 8 - el.offsetWidth))
-      const below = window.innerHeight - t.bottom - 12
-      setStyle(el.offsetHeight > below && t.top > below ? { left, bottom: window.innerHeight - t.top + 4 } : { left, top: t.bottom + 4 })
-    }
-    place()
-    window.addEventListener("resize", place)
-    window.addEventListener("scroll", place, true)
-    return () => {
-      window.removeEventListener("resize", place)
-      window.removeEventListener("scroll", place, true)
-    }
-  }, [trigger])
+  const rows = () => [...(panel.current?.querySelectorAll<HTMLElement>("[role=menuitem]:not(:disabled)") ?? [])]
 
   // A hidden menu cannot take focus in browsers. Wait for placement to make it visible before moving focus.
   useLayoutEffect(() => {
-    if (style.visibility !== "hidden") panel.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus({ preventScroll: true })
+    if (style.visibility !== "hidden") rows()[0]?.focus({ preventScroll: true })
   }, [style.visibility])
 
   // A press anywhere else closes it; the ··· button toggles it itself.
-  useEffect(() => {
-    const down = (e: Event) => {
-      const t = e.target as Node
-      if (panel.current?.contains(t) || trigger.current?.contains(t)) return
-      closeRef.current()
-    }
-    document.addEventListener("pointerdown", down, true)
-    return () => document.removeEventListener("pointerdown", down, true)
-  }, [trigger])
+  useOutsidePress(panel, anchor, () => closeRef.current())
 
   const move = (e: KeyboardEvent) => {
     e.stopPropagation()
-    const all = [...(panel.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])]
+    const all = rows()
     const i = all.indexOf(document.activeElement as HTMLElement)
     if (e.key === "Escape" || e.key === "Tab") {
       if (e.key === "Escape") e.preventDefault()
@@ -765,6 +762,9 @@ export function MessageMenu({ trigger, items, onClose, label = "Message actions"
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault()
       all[(i + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length]?.focus()
+    } else if (e.key === "Home" || e.key === "End") {
+      e.preventDefault()
+      all[e.key === "Home" ? 0 : all.length - 1]?.focus()
     }
   }
 
@@ -775,23 +775,43 @@ export function MessageMenu({ trigger, items, onClose, label = "Message actions"
       aria-label={label}
       style={style}
       onKeyDown={move}
-      className={cx("fixed z-40 w-max max-w-[calc(100vw-1rem)] min-w-48 rounded-xl border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl shadow-black/50", className)}
+      className={cx(POPOVER_CARD, "scroll-thin w-max min-w-48 overflow-y-auto p-1.5", className)}
     >
-      {items.map(({ icon: Icon, label, run }) => (
-        <button
-          key={label}
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            onClose()
-            trigger.current?.focus({ preventScroll: true })
-            run()
-          }}
-          className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm whitespace-nowrap text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:bg-zinc-800 focus-visible:outline-none pointer-fine:min-h-0 pointer-fine:py-1.5"
-        >
-          <Icon className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-          {label}
-        </button>
+      {items.map(({ icon: Icon, label, run, danger, hint, disabled, dialog, divider, badge, testId }) => (
+        <Fragment key={label}>
+          {divider && <div role="separator" className="mx-1 my-1 border-t border-zinc-800/80" />}
+          <button
+            type="button"
+            role="menuitem"
+            disabled={disabled}
+            aria-haspopup={dialog ? "dialog" : undefined}
+            data-testid={testId}
+            onClick={() => {
+              onClose()
+              trigger.current?.focus({ preventScroll: true })
+              run()
+            }}
+            className={cx(
+              "flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm whitespace-nowrap focus-visible:outline-none disabled:cursor-default disabled:opacity-60",
+              !tall && "pointer-fine:min-h-0 pointer-fine:py-1.5",
+              hint && "py-1.5",
+              danger
+                ? "text-red-300 enabled:hover:bg-red-500/10 enabled:hover:text-red-200 focus-visible:bg-red-500/10"
+                : "text-zinc-300 enabled:hover:bg-zinc-800 enabled:hover:text-zinc-100 focus-visible:bg-zinc-800",
+            )}
+          >
+            {hint ? <LineIcon icon={Icon} className={cx("h-3.5 w-3.5", !danger && "text-zinc-500")} box="self-start" /> : <Icon className={cx("h-3.5 w-3.5 shrink-0", !danger && "text-zinc-500")} aria-hidden />}
+            {hint ? (
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span>{label}</span>
+                <span className="text-xs text-zinc-500">{hint}</span>
+              </span>
+            ) : (
+              <span className="flex-1">{label}</span>
+            )}
+            {badge}
+          </button>
+        </Fragment>
       ))}
     </div>,
     document.body,

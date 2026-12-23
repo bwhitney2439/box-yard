@@ -58,7 +58,6 @@ db.prepare('UPDATE captain_messages SET seen_by_captain = 1').run()
 for (const table of ['chat_messages', 'captain_messages', 'task_messages']) db.prepare(`UPDATE ${table} SET created_at = created_at - 86400000 WHERE role = 'user'`).run()
 store.setKv('orchestrator_usage', JSON.stringify({ tokens: 155000, window: 200000, updatedAt: now }))
 store.setKv(`captain_usage:${project.id}`, JSON.stringify({ tokens: 140000, window: 200000, updatedAt: now }))
-store.createSchedule({ id: 'sch_contrast', projectId: project.id, name: 'Example daily review', cron: '0 9 * * *', timezone: 'UTC', prompt: 'Review example changes.', nextRunAt: now + 86400000, enabled: false })
 const usage = db.prepare(`INSERT INTO claude_usage (id, source, run_kind, task_id, project_id, session_id, model, started_at, ended_at, duration_ms,
   input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens, total_tokens, cost_usd, reported_cost_usd)
   VALUES (?, 'task', 'turn', 'task_contrast-idle', ?, ?, ?, ?, ?, 60000, 1000, 2000, 5000, 1500, 9500, 0.4, 0.4)`)

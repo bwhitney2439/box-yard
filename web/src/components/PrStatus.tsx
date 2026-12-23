@@ -1,21 +1,20 @@
-// The task header's PR chip and the PR sheet it opens. The chip carries the one thing to know before opening it
-// (lib/prDetails.ts prSignal: conflicts, failing checks, checks running, all passing...) as a glyph beside "PR #76",
-// or on the PR glyph's corner when the header folds to its glyph and number ("#76"). A tap opens the sheet: checks (failing ones link to
-// their logs), whether it merges cleanly, the review and files changed, the tasks that worked on it, with Open on
-// GitHub and Merge PR.
-import { useState, type ReactNode } from "react"
+// The task header's PR chip, and the PR's details in the task's ⓘ. The chip is a link to the PR on GitHub (a new tab),
+// and carries the one thing to know before following it (lib/prDetails.ts prSignal: conflicts, failing checks, checks
+// running, all passing...) as a glyph beside "PR #76", or after "#76" when the header folds it to its glyph and number.
+// The details (ⓘ) say the rest: checks (failing ones link to their logs), whether it merges cleanly, the review and
+// files changed, and the tasks that worked on it; ⓘ's Merge PR sits with its other actions.
+import type { ReactNode } from "react"
 import { CircleCheck, CircleDashed, CircleMinus, CircleX, FileDiff, GitMerge, MessageSquare, TriangleAlert, type LucideIcon } from "lucide-react"
 import type { PrCheck, PrDetails } from "../../../shared/prDetails"
 import type { Task } from "../../../shared/types"
 import { PR_COMMENTS_RULE, prCommentsLabel } from "../../../shared/prComments"
-import { MERGE_CHIP_LABEL, MERGE_LABEL } from "../lib/mergePr"
+import { MERGE_CHIP_LABEL } from "../lib/mergePr"
 import { checksLine, filesText, mergeLine, prSignal, reviewLine, usePrDetails, type PrLine, type PrSignal, type PrTone } from "../lib/prDetails"
 import { prLabel, prNewCommentsOf, prNumber, prStateOf, prTooltip } from "../lib/prState"
-import { navigateApp, taskSessionHref } from "../lib/navigation"
-import { confirmAndSend, PENDING_TITLE, StateIcon, useMergeButton, type MergeableTask } from "./MergePr"
-import { Modal } from "./Modal"
+import { PENDING_TITLE, StateIcon, useMergeButton, type MergeableTask } from "./MergePr"
+import { Loading } from "./Loading"
 import { PrAgents } from "./PrAgents"
-import { Button, HEADER_CHIP, HEADER_FOLD, LineIcon, NewTabLink, PR_STYLE, PrComments, TimeAgo, cx } from "./ui"
+import { Button, HEADER_CHIP, HEADER_FOLD, LineIcon, NewTabLink, PR_STYLE, PrChip, PrComments, TimeAgo, cx } from "./ui"
 
 export type PrStatusTask = MergeableTask & Pick<Task, "prMergedAt" | "prMergedBy" | "prNewComments">
 
@@ -23,12 +22,11 @@ const TONE_TEXT: Record<PrTone, string> = { good: "text-emerald-400", wait: "tex
 const TONE_ICON: Record<PrTone, LucideIcon> = { good: CircleCheck, wait: CircleDashed, bad: CircleX, quiet: CircleMinus }
 const signalIcon = (s: PrSignal): LucideIcon => (s.kind === "conflicts" ? TriangleAlert : TONE_ICON[s.tone])
 
-/** The PR chip: a button that opens the PR sheet (the sheet has Open on GitHub). */
+/** The PR chip: a link to the PR on GitHub, in a new tab, with its signal; ⓘ has the details and Merge PR. */
 export function PrStatusChip({ task }: { task: PrStatusTask }) {
-  const [open, setOpen] = useState(false)
   const state = prStateOf(task)
   const live = state === "open" || state === "draft"
-  const query = usePrDetails(task, live || open)
+  const query = usePrDetails(task, live)
   const merge = useMergeButton(task)
   if (!state || !task.prUrl) return null
   const style = PR_STYLE[state]
@@ -40,92 +38,66 @@ export function PrStatusChip({ task }: { task: PrStatusTask }) {
   const number = prNumber(task.prUrl)
   // "PR #76" is its word and its number: a folded chip keeps the number.
   const word = number && label.endsWith(`#${number}`) ? label.slice(0, -`#${number}`.length) : null
-  const title = [activity && PENDING_TITLE[activity], signal && `${label}: ${signal.label}`, prTooltip(task), "Checks, review, files and Merge PR"].filter(Boolean).join("\n")
+  const title = [activity && PENDING_TITLE[activity], signal && `${label}: ${signal.label}`, prTooltip(task), "Opens on GitHub; ⓘ has its checks, review, files and Merge PR"].filter(Boolean).join("\n")
   return (
-    <>
-      <button
-        type="button"
-        data-pr-state={state}
-        data-pr-signal={signal?.kind}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        title={title}
-        onClick={() => setOpen(true)}
-        className={cx(HEADER_CHIP, "border", style.chip, HEADER_FOLD.chip)}
-      >
-        {activity ? <StateIcon state={activity} className="h-3 w-3 shrink-0" /> : <Icon className={cx("h-3 w-3 shrink-0", HEADER_FOLD.icon)} aria-hidden />}
-        {word === null ? (
-          <span className={HEADER_FOLD.label}>{label}</span>
-        ) : (
-          // Folded, "#76" stays beside the glyph, and its signal after it ("#76 ✓"): which PR, not just that there is one.
-          <span className="tabular-nums @max-[36rem]/head:ml-0.5">
-            <span className={HEADER_FOLD.label}>{word}</span>#{number}
-          </span>
-        )}
-        {activity ? (
-          <span className={cx("font-normal", HEADER_FOLD.label)}>· {MERGE_CHIP_LABEL[activity]}</span>
-        ) : (
-          SignalIcon && <SignalIcon aria-hidden data-testid="pr-signal" className={cx("h-3.5 w-3.5 shrink-0", TONE_TEXT[signal!.tone])} />
-        )}
-        {signal && !activity && <span className="sr-only">, {signal.label}</span>}
-        {/* Comments written since the PR was last opened from Box Yard; the sheet's Open on GitHub reads them. */}
-        <PrComments task={task} />
-      </button>
-      {open && <PrSheet task={task} query={query} onClose={() => setOpen(false)} />}
-    </>
+    <NewTabLink
+      href={task.prUrl}
+      mark="end"
+      markClassName={HEADER_FOLD.label}
+      data-pr-state={state}
+      data-pr-signal={signal?.kind}
+      title={title}
+      className={cx(HEADER_CHIP, "border", style.chip, HEADER_FOLD.chip)}
+    >
+      {activity ? <StateIcon state={activity} className="h-3 w-3 shrink-0" /> : <Icon className={cx("h-3 w-3 shrink-0", HEADER_FOLD.icon)} aria-hidden />}
+      {word === null ? (
+        <span className={HEADER_FOLD.label}>{label}</span>
+      ) : (
+        // Folded, "#76" stays beside the glyph, and its signal after it ("#76 ✓"): which PR, not just that there is one.
+        <span className="tabular-nums @max-[36rem]/head:ml-0.5">
+          <span className={HEADER_FOLD.label}>{word}</span>#{number}
+        </span>
+      )}
+      {activity ? (
+        <span className={cx("font-normal", HEADER_FOLD.label)}>· {MERGE_CHIP_LABEL[activity]}</span>
+      ) : (
+        SignalIcon && <SignalIcon aria-hidden data-testid="pr-signal" className={cx("h-3.5 w-3.5 shrink-0", TONE_TEXT[signal!.tone])} />
+      )}
+      {signal && !activity && <span className="sr-only">, {signal.label}</span>}
+      {/* Comments written since the PR was last opened from Box Yard; following this link reads them. */}
+      <PrComments task={task} />
+    </NewTabLink>
   )
 }
-
-const STATE_WORD = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" } as const
 
 /** A link to another site that sits in a row of text: sky with ↗, 44px to a finger. */
 const ROW_LINK = "inline-flex min-h-7 min-w-0 items-center gap-1.5 text-sky-300 hover:underline pointer-coarse:min-h-11"
 
-function PrSheet({ task, query, onClose }: { task: PrStatusTask; query: ReturnType<typeof usePrDetails>; onClose: () => void }) {
+/**
+ * The PR in the task's details (ⓘ): its link, title and branches, then its checks, merge, review, comments and files
+ * from GitHub (asked while ⓘ is open), and the tasks that worked on it. `onOpenTask`: a "Worked on by" row was picked
+ * (close ⓘ, then go to that task).
+ */
+export function PrDetailsSection({ task, onOpenTask }: { task: PrStatusTask; onOpenTask: (taskId: string) => void }) {
+  const query = usePrDetails(task, true)
+  if (!prStateOf(task) || !task.prUrl) return null
   const answer = query.data
   const d = answer?.details ?? null
-  const state = d?.state ?? prStateOf(task) ?? "open"
-  const style = PR_STYLE[state]
-  const Icon = style.icon
-  const url = d?.url ?? task.prUrl!
   const error = answer?.error ?? (query.isError ? (query.error as Error).message : null)
-  const openTask = (id: string) => {
-    onClose()
-    navigateApp(taskSessionHref(id))
-  }
   return (
-    <Modal
-      title={
-        <>
-          <Icon className={cx("mr-1.5 inline h-4 w-4 align-[-2px]", style.link)} aria-hidden />
-          PR #{d?.number ?? prNumber(task.prUrl) ?? "?"} · {STATE_WORD[state]}
-        </>
-      }
-      description={d?.head && d.base ? <span className="font-mono wrap-anywhere">{d.head} → {d.base}</span> : undefined}
-      size="md"
-      placement="sheet"
-      onClose={onClose}
-      footer={
-        <>
-          <NewTabLink
-            href={url}
-            mark="end"
-            data-testid="pr-open-github"
-            className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-zinc-700 px-3.5 py-2 text-sm font-medium text-sky-300 hover:bg-zinc-800 max-sm:w-full sm:min-h-0"
-          >
-            Open on GitHub
-          </NewTabLink>
-          <SheetMergeButton task={task} />
-        </>
-      }
-    >
-      <p className="text-sm leading-snug font-medium wrap-anywhere text-zinc-100" data-testid="pr-title">
-        {d?.title || task.title}
-      </p>
-      {query.isPending ? (
-        <p role="status" className="text-sm text-zinc-500">
-          Reading checks, review and files from GitHub…
+    <section aria-label="Pull request" data-testid="task-details-pr" className="mb-5 space-y-3 border-t border-zinc-800/80 pt-3">
+      <div className="min-w-0">
+        <h3 className="flex min-w-0 flex-wrap items-center gap-x-2 text-sm font-medium text-zinc-100">
+          Pull request
+          <PrChip task={d ? { ...task, prUrl: d.url, prState: d.state } : task} variant="link" className="text-sm font-normal pointer-coarse:min-h-11" />
+        </h3>
+        <p className="mt-1 leading-snug wrap-anywhere text-zinc-200" data-testid="pr-title">
+          {d?.title || task.title}
         </p>
+        {d?.head && d.base && <p className="mt-0.5 font-mono text-xs wrap-anywhere text-zinc-500">{d.head} → {d.base}</p>}
+      </div>
+      {query.isPending ? (
+        <Loading kind="rows" count={3} label="Reading checks, review and files from GitHub" />
       ) : !d ? (
         <div className="space-y-2 text-sm text-zinc-400" data-testid="pr-error">
           <p>Can't show its checks, review or files: {error ?? "GitHub didn't say."}</p>
@@ -137,19 +109,20 @@ function PrSheet({ task, query, onClose }: { task: PrStatusTask; query: ReturnTy
         <PrFacts d={d} newComments={prNewCommentsOf(task)} />
       )}
       {answer?.checkedAt && (
+        // Short enough for one line on a phone: ⓘ gives its time a 44px tap height, so a wrapped line spreads out.
         <p className="text-xs text-zinc-500">
-          From GitHub <TimeAgo ts={answer.checkedAt} />. It refreshes every minute while this page is open.
+          From GitHub <TimeAgo ts={answer.checkedAt} /> · refreshes every minute
         </p>
       )}
-      <PrAgents prUrl={task.prUrl!} onOpenTask={openTask} currentTaskId={task.id} className="border-t border-zinc-800 pt-4" />
-    </Modal>
+      <PrAgents prUrl={task.prUrl} onOpenTask={onOpenTask} currentTaskId={task.id} />
+    </section>
   )
 }
 
 /**
  * "5 new comments since you last opened this PR", or that there are none. `count`: the task's own count, which the
  * event stream keeps current (opening the PR zeroes it at once); `viewed`: whether it was ever opened from Box Yard,
- * from the sheet's answer.
+ * from GitHub's answer.
  */
 function CommentsLine({ count, viewed }: { count: number; viewed: boolean }) {
   const text = count ? prCommentsLabel(count, viewed) : viewed ? "No new comments since you last opened this PR" : "No comments to read"
@@ -157,7 +130,7 @@ function CommentsLine({ count, viewed }: { count: number; viewed: boolean }) {
     <span className="block" data-count={count}>
       <Line icon={MessageSquare} className={count ? "text-amber-300" : "text-zinc-500"} text={text} />
       <span className="mt-0.5 block pl-5.5 text-xs leading-snug text-zinc-500">
-        {count ? "Open on GitHub reads them. " : ""}
+        {count ? "Opening the PR reads them. " : ""}
         {PR_COMMENTS_RULE}
       </span>
     </span>
@@ -275,17 +248,5 @@ function CheckLink({ check }: { check: PrCheck }) {
     </NewTabLink>
   ) : (
     <span className="flex min-h-7 items-center gap-1.5 pl-5.5 text-xs text-zinc-300 pointer-coarse:min-h-11">{body}</span>
-  )
-}
-
-/** Merge PR in the sheet's footer: the shared confirm, then the button reads the request's state. */
-function SheetMergeButton({ task }: { task: PrStatusTask }) {
-  const { state, send } = useMergeButton(task)
-  if (state === "hidden") return null
-  const idle = state === "ready"
-  return (
-    <Button data-merge-state={state} disabled={!idle} title={PENDING_TITLE[state] ?? "Ask the agent to merge this pull request"} onClick={() => void confirmAndSend(task, send)}>
-      <StateIcon state={state} className="h-4 w-4" /> {idle ? "Merge PR…" : MERGE_LABEL[state]}
-    </Button>
   )
 }

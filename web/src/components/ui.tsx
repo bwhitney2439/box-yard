@@ -175,7 +175,7 @@ export function StatusDot({ status, title, children, className, labelClassName }
   )
 }
 
-/** Marks a quiet schedule run (the agent found nothing to do; shared/quiet.ts). */
+/** Marks a quiet time-hook run (the agent found nothing to do; shared/quiet.ts). */
 export function QuietPill({ className }: { className?: string }) {
   return (
     <span
@@ -852,7 +852,7 @@ export function AppLink({ href, title, className, children, "aria-label": ariaLa
     // A link inside a clickable card (a notice, a row) goes where it points, not where the card does.
     e.stopPropagation()
     // On a phone, a task's sub-tasks (and its parent) open in a panel beside it (lib/panelStack.ts). Elsewhere a task, a
-    // Captain or a schedule opens in the rightmost unpinned panel's place (lib/columns.ts, via the router).
+    // Captain opens in the rightmost unpinned panel's place (lib/columns.ts, via the router).
     if (place && openBeside(e, destination, place.index, qc.getQueryData<Task[]>(keys.tasks), navigate)) return
     if (!followAppLink(e, destination, navigate)) return
     // pushState doesn't fire hashchange; pages that scroll to #id listen for it.
@@ -1035,7 +1035,7 @@ export function Empty({ icon, title, children }: { icon?: ReactNode; title: stri
 
 // Focus: the border, plus the app's one solid outline (:focus-visible in styles.css). No ring of its own: that drew two.
 export const inputClass =
-  "w-full min-h-11 rounded-lg border border-control bg-zinc-900 px-3 py-2 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-yard-500 aria-invalid:border-red-500 sm:min-h-0 sm:text-sm"
+  "form-input w-full min-h-11 rounded-lg border border-control bg-zinc-900 px-3 py-2 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-yard-500 aria-invalid:border-red-500 sm:min-h-0 sm:text-sm"
 
 const SELECT_SIZE = {
   md: "min-h-11 rounded-lg py-2 pr-9 pl-3 text-base sm:min-h-0 sm:text-sm",
@@ -1048,7 +1048,7 @@ export function Select({ size = "md", className, ...props }: Omit<ComponentProps
     <select
       {...props}
       className={cx(
-        "select-chevron cursor-pointer border border-control bg-zinc-900 text-zinc-100 hover:border-zinc-500 focus:border-yard-500 disabled:cursor-not-allowed disabled:opacity-50",
+        "form-select select-chevron cursor-pointer border border-control bg-zinc-900 text-zinc-100 hover:border-zinc-500 focus:border-yard-500 disabled:cursor-not-allowed disabled:opacity-50",
         SELECT_SIZE[size],
         className,
       )}
@@ -1058,7 +1058,7 @@ export function Select({ size = "md", className, ...props }: Omit<ComponentProps
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <label className="block space-y-1.5">
+    <label className="form-field block space-y-1.5">
       <span className="block text-xs font-medium tracking-wide whitespace-nowrap text-zinc-400 uppercase">{label}</span>
       {children}
       {hint && <span className="block text-xs text-zinc-500">{hint}</span>}

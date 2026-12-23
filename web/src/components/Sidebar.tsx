@@ -1,39 +1,33 @@
-// The left sidebar: the Coordinator (home), "Waiting on you", then each project and its live tasks. A
+// The left sidebar: the Coordinator (home), then each project and its live tasks. A
 // project's name opens its Captain as the centre chat; only its chevron folds its tasks. Picking a task opens it in the
 // side panel. Exactly one row looks selected (lib/sidebar.ts sidebarSelection); keyboard focus is an outline with no
 // fill. A full column on a wide screen, a rail while a panel needs the room, a drawer on a phone. A project's tasks sit
 // one step in from it, beside a faint guide line (NEST_PAD). A task's sub-tasks nest under it as a tree, each level one
 // step in from its parent within a width budget (nestAt; its chevron folds them, in memory only; so does a double click on its
 // row); picking one opens its chain of panels. A double click on a project's rail icon (two taps, to a finger) opens
-// its Captain and also expands the sidebar on its tasks; the rail's "Waiting on you", there only while something
-// waits, expands it on that section. Search is the palette (⌘K): on a desktop the top row's 🔍 opens it, on a phone the
+// its Captain and also expands the sidebar on its tasks. Search is the palette (⌘K): on a desktop the top row's 🔍 opens it, on a phone the
 // chats' headers do.
-import { Fragment, createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react"
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react"
 import { Link } from "wouter"
-import { AlarmClock, BarChart3, Check, ChevronDown, ChevronRight, FolderPlus, Inbox, Keyboard, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Pin, Plus, Settings as SettingsIcon } from "lucide-react"
+import { BarChart3, Check, ChevronDown, ChevronRight, FolderPlus, Keyboard, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Pin, Plus, Settings as SettingsIcon } from "lucide-react"
 import type { Task } from "../../../shared/types"
-import type { OwnerQuestion } from "../../../shared/ownerQuestions"
 import { useCaptainState, useCoordinatorStatus, useProjects, useTasks } from "../lib/queries"
 import { inInbox, usePendingCloses } from "../lib/inbox"
-import { useOpenOwnerQuestions, useOwnerQuestions } from "../lib/ownerQuestions"
-import { OwnerQuestionRows } from "./OwnerQuestionRows"
+import { useOpenOwnerQuestions } from "../lib/ownerQuestions"
+import { OwnerQuestionsSection } from "./OwnerQuestionRows"
 import { useMarkDone } from "../lib/markDone"
 import { readyForReview } from "../lib/taskActions"
 import { pinProject, unpinProject, useBarPins, useChatProjectFilter } from "../lib/projectBar"
 import {
   DOUBLE_CLICK_MS,
   DOUBLE_TAP_MS,
-  WAITING_CAP,
-  WAITING_FOLD,
-  cappedRows,
+  DONE_PAGE,
   captainKey,
   clearSidebarReveal,
   closeSidebarDrawer,
   coordinatorKey,
   dropOpenedReveal,
-  inboxRows,
   keepGroups,
-  keepRows,
   keepSelection,
   openSidebarDrawer,
   railInitials,
@@ -45,17 +39,18 @@ import {
   runningFigure,
   runningLabel,
   setPickedRow,
+  showMoreDone,
   setSidebarCollapsed,
   sidebarGroups,
   sidebarSelection,
   takeRowClick,
   taskKey,
+  toggleDoneList,
   toggleSidebarFold,
   toggleTreeFold,
   treeHidden,
   unfoldRowPath,
-  unfoldSidebarGroup,
-  usePickedRow,
+  useDoneLists,
   useSidebarFolds,
   useSidebarReveal,
   useTreeFolds,
@@ -124,8 +119,8 @@ const ROW_TOOL = cx("grid h-8 w-8 shrink-0 place-items-center rounded-md transit
 const toolInk = (bright: boolean | undefined) => (bright ? "text-zinc-300" : "text-zinc-500")
 
 /*
- * The column and the drawer are a tree to the keyboard and a screen reader (lib/treeView.ts): the Coordinator, "Waiting
- * on you", each project and More projects at the top level; a project's tasks, the waiting rows and the other projects
+ * The column and the drawer are a tree to the keyboard and a screen reader (lib/treeView.ts): the Coordinator,
+ * each project and More projects at the top level; a project's tasks and the other projects
  * one level in; each sub-task level one more. A row is a treeitem, one tab stop for the whole tree, holding the buttons a
  * mouse or a finger uses as before: the one its Enter clicks (it names the row), its chevron, and its tools (pin,
  * settings, Mark done), which the keyboard reaches elsewhere (the palette's Pin and Unpin, the Captain's and the task's
@@ -157,13 +152,11 @@ export function treeItem(key: string, level: number, label: string, { expanded, 
 export const openPart = (id: string) => ({ id, tabIndex: -1, [TREE_OPEN]: "" })
 /** A treeitem's chevron: what →, ← and Space click. */
 const TOGGLE_PART = { tabIndex: -1, [TREE_TOGGLE]: "" }
-/** "Waiting on you" and More projects: their head only folds, so Enter and the arrows click the same button. */
+/** More projects: its head only folds, so Enter and the arrows click the same button. */
 const OPEN_TOGGLE_PART = { ...TOGGLE_PART, [TREE_OPEN]: "" }
 /** A row's own action (Mark done): what Shift+Enter clicks. */
 const ACTION_PART = { [TREE_ACTION]: "" }
 /** The tree's keys for rows that aren't a chat or a task. */
-const WAITING_HEAD = "group:waiting"
-const WAITING_MORE = "waiting:more"
 const MORE_HEAD = "group:more"
 
 /** Where Tab enters the tree: the row selected, else the folded group or tree row that holds it. */
@@ -171,7 +164,6 @@ function currentTreeKey(selection: Selection) {
   if (selection.selected) return selection.selected
   const inside = selection.inside
   if (!inside) return null
-  if (inside === WAITING_FOLD) return WAITING_HEAD
   return inside.startsWith("task:") ? inside : captainKey(inside)
 }
 
@@ -185,7 +177,7 @@ function useKept<T>(value: T, keep: (prev: T | undefined, next: T) => T): T {
   return last.current.kept
 }
 
-/** The Inbox's count ("Waiting on you"), and whether anything in it asks Cody (the badge goes amber). */
+/** The Inbox count, and whether anything in it asks Cody (the badge goes amber). */
 function useInboxCount() {
   const tasks = useTasks()
   const closing = usePendingCloses()
@@ -232,7 +224,7 @@ export function SidebarMenuButton({ className }: { className?: string }) {
 
 /** The click that picked a row: Enter on a focused row clicks it too. */
 type PickEvent = MouseEvent<HTMLElement>
-type Pick = { coordinator: (e?: PickEvent) => void; captain: (projectId: string, e?: PickEvent) => void; task: (taskId: string, spot: RowSpot, e?: PickEvent) => void }
+type Pick = { coordinator: (e?: PickEvent) => void; captain: (projectId: string, e?: PickEvent) => void; task: (taskId: string, e?: PickEvent) => void }
 
 /** A click from a finger or a pen, whose double tap fires no dblclick to count on; not a mouse's, nor a key's (detail 0). */
 function isTap(e: PickEvent) {
@@ -347,8 +339,8 @@ function usePick(drawer: boolean): Pick {
         openChat(projectId)
         done(projectId, e)
       },
-      task: (taskId, spot, e) => {
-        setPickedRow(taskId, spot)
+      task: (taskId, e) => {
+        setPickedRow(taskId)
         navigateApp(taskSessionHref(taskId))
         done(taskId, e)
       },
@@ -403,40 +395,21 @@ export const Sidebar = memo(function Sidebar({ rail = false, drawer = false, onE
   const { current, chatHidden, overlay } = useLookedAt()
   const folds = useSidebarFolds()
   const treeFolds = useTreeFolds()
-  const picked = usePickedRow()
-  const inbox = useInboxCount()
+  const doneLists = useDoneLists()
   const pick = usePick(drawer)
   const openSettings = useOpenSettings()
   const openUsage = useOpenUsage()
   const prefetchUsage = usePrefetchUsage()
   const [creating, setCreating] = useState(false)
-  const [allWaiting, setAllWaiting] = useState(false)
   const coordinatorId = useId()
   const emptyId = useId()
 
   const all = useMemo(
-    () => sidebarGroups(projects.data ?? [], tasks.data ?? [], pins, { current, closing }),
-    [projects.data, tasks.data, pins, current, closing],
+    () => sidebarGroups(projects.data ?? [], tasks.data ?? [], pins, { current, closing, doneShown: doneLists }),
+    [projects.data, tasks.data, pins, current, closing, doneLists],
   )
   // A task update changes one task: everything else stays the same objects, so only its row re-renders.
   const groups = { shown: useKept(all.shown, keepGroups), others: useKept(all.others, keepGroups) }
-  const openTask = overlay?.kind === "session" ? overlay.id : null
-  const waitingAll = useKept(
-    useMemo(() => inboxRows(tasks.data ?? [], (t) => inInbox(t, closing)), [tasks.data, closing]),
-    keepRows,
-  )
-  // Question rows lead the list and take their places under its cap first.
-  const questions = useOwnerQuestions().data ?? NO_QUESTIONS
-  const asked = useOpenOwnerQuestions().length
-  const questionsShown = allWaiting ? asked : Math.min(asked, WAITING_CAP)
-  const waiting = useMemo(() => cappedRows(waitingAll, { expanded: allWaiting, keep: openTask, cap: WAITING_CAP - questionsShown }), [waitingAll, allWaiting, openTask, questionsShown])
-  /** "Show all n" and "Show fewer". Back to the first few, the list starts over: it's much shorter than where Cody was. */
-  const expandWaiting = useCallback((all: boolean) => {
-    setAllWaiting(all)
-    if (!all && list.current) list.current.scrollTop = 0
-  }, [])
-  /** Its tasks are from more than one project: its rows say which (WaitingOnYou). */
-  const waitingMixed = useMemo(() => new Set(waitingAll.map((r) => r.task.projectId)).size > 1, [waitingAll])
   const computed = useMemo(() => {
     const projectOf = new Map<string, string>()
     const add = (rows: readonly SidebarRow[] | undefined, project: string) => {
@@ -446,18 +419,19 @@ export const Sidebar = memo(function Sidebar({ rail = false, drawer = false, onE
       }
     }
     for (const g of groups.shown) add(g.rows, g.project.id)
+    // An open "Done" list's rows, while their project is unfolded: a done task opened from one is drawn selected there.
+    const done = new Set(rail ? [] : groups.shown.flatMap((g) => (folds[g.project.id] ? [] : g.done.map((r) => r.task.id))))
     // The rail lists no tasks, so there an open task's project is where it is "inside". A hidden chat isn't behind.
     const selection = sidebarSelection({
       centre: current,
       panel: overlay,
-      picked,
-      waiting: new Set(rail ? [] : waiting.shown.map((r) => r.task.id)),
+      done,
       projectOf,
       folds: rail ? Object.fromEntries(groups.shown.map((g) => [g.project.id, true as const])) : folds,
       hiddenIn: rail ? undefined : treeHidden(groups.shown, treeFolds),
     })
     return chatHidden ? { ...selection, behind: null } : selection
-  }, [current, overlay, picked, rail, waiting.shown, groups.shown, folds, treeFolds, chatHidden])
+  }, [current, overlay, rail, groups.shown, folds, treeFolds, chatHidden])
   const selection = useKept(computed, keepSelection)
   const { focusCurrent, ...tree } = useTreeView(currentTreeKey(selection))
   const reorder = useSidebarReorder(tree, groups, { drawer })
@@ -510,9 +484,7 @@ export const Sidebar = memo(function Sidebar({ rail = false, drawer = false, onE
     return near ? last.projectId : null
   }
 
-  // A group asked to be revealed (a project, or Waiting on you), or a tree row: it scrolls into view once the full list is
-  // on screen (this column, or the drawer opened in the rail's place). A group's head row takes the focus when the keyboard pressed the rail button that asked, since that
-  // button went with the rail; a click leaves the focus where it was (in the drawer, the drawer's own first stop).
+  // Scroll a requested project or tree row into view once the full column or drawer is on screen.
   // A task opened elsewhere than its row (RevealOpenedTask): its project and the trees above it unfold, then its row
   // scrolls just into view, gliding unless Cody prefers reduced motion. Only the list moves, never the page or a panel,
   // and the focus stays where it is. A list that has just come (the column back from the rail, the drawer opening)
@@ -536,7 +508,6 @@ export const Sidebar = memo(function Sidebar({ rail = false, drawer = false, onE
       const [attr, id] = "taskId" in reveal ? ["data-tree-node", reveal.taskId] : ["data-sidebar-group", reveal.group]
       const target = [...box.querySelectorAll<HTMLElement>(`[${attr}]`)].find((el) => el.getAttribute(attr) === id)
       if (target) box.scrollTop += revealScroll(box.getBoundingClientRect(), target.getBoundingClientRect())
-      if (reveal.focus) target?.querySelector<HTMLElement>("[role=treeitem]")?.focus({ preventScroll: true })
       return
     }
     let key: string | null
@@ -544,16 +515,11 @@ export const Sidebar = memo(function Sidebar({ rail = false, drawer = false, onE
       const id = reveal.opened
       // A task the list doesn't know yet (still loading, or just started) waits for it.
       if (!tasks.data?.some((t) => t.id === id)) return
-      const isRow = (k: string | null) => k === taskKey(id, "project") || k === taskKey(id, "waiting")
+      const isRow = (k: string | null) => k === taskKey(id, "project") || k === taskKey(id, "done")
       if (!isRow(selection.selected)) {
         // Unfolded, the list draws again and this runs again, its row on screen.
         const path = rowPath(groups.shown, id)
         if (path && unfoldRowPath(path)) return
-        // Under no project the list shows (one moved to More projects), only in Waiting on you.
-        if (!path && selection.inside === WAITING_FOLD) {
-          unfoldSidebarGroup(WAITING_FOLD)
-          return
-        }
       }
       clearSidebarReveal()
       key = isRow(selection.selected) ? selection.selected : null
@@ -571,27 +537,13 @@ export const Sidebar = memo(function Sidebar({ rail = false, drawer = false, onE
           <PanelLeftOpen className="h-4 w-4" />
         </button>
         <CoordinatorRailButton mark={mark(selection, coordinatorKey)} onClick={pick.coordinator} />
-        {/* Only while something waits: the section it opens is gone when nothing does. It widens the sidebar the way
-            "Show the sidebar" does (the column, or the drawer while a panel needs the room), on that section. */}
-        {inbox.count > 0 && (
-          <RailButton
-            label={`Waiting on you, ${inbox.count} ${inbox.count === 1 ? "task" : "tasks"}`}
-            onClick={(e) => {
-              revealSidebarGroup(WAITING_FOLD, e.currentTarget === document.activeElement)
-              onExpand?.()
-            }}
-          >
-            <Inbox className="h-4 w-4" />
-            <Badge count={inbox.count} asks={inbox.asks} className="absolute -top-0.5 -right-0.5 h-4 min-w-4 px-1 text-[10px] ring-2 ring-zinc-950" />
-          </RailButton>
-        )}
         <div className="my-1 h-px w-6 bg-zinc-800" />
         <div className="scroll-thin flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto">
           {groups.shown.map((g) => (
             <RailProject key={g.project.id} group={g} initials={initials.get(g.project.id) ?? ""} mark={mark(selection, captainKey(g.project.id), g.project.id)} onPick={railPick} onExpand={expandTo} />
           ))}
         </div>
-        <button type="button" onClick={() => openSettings("orchestrator")} title="Settings" aria-label="Settings" className={ICON_BUTTON}>
+        <button type="button" onClick={() => openSettings()} title="Settings" aria-label="Settings" className={ICON_BUTTON}>
           <SettingsIcon className="h-4 w-4" />
         </button>
       </nav>
@@ -673,27 +625,12 @@ export const Sidebar = memo(function Sidebar({ rail = false, drawer = false, onE
                 {coordinator === "behind" && !drawer && <BehindMark />}
               </button>
               <CoordinatorSettingsButton bright={coordinator === "selected"} />
-              {/* The pin's place, so its gear lines up with the projects' gears (their pins hold the end). */}
-              <span aria-hidden className={PIN_PLACE} />
             </div>
           </div>
 
           <div ref={list} className={cx("scroll-thin min-h-0 flex-1 overflow-y-auto px-2", empty !== "none" && "pb-3")}>
-            <WaitingOnYou
-              rows={waiting.shown}
-              questions={questions}
-              questionsShown={questionsShown}
-              closing={closing}
-              total={waitingAll.length + asked}
-              hidden={waiting.hidden + asked - questionsShown}
-              mixed={waitingMixed}
-              asks={inbox.asks}
-              folded={Boolean(folds[WAITING_FOLD])}
-              expanded={allWaiting}
-              onExpand={expandWaiting}
-              selection={selection}
-              onPick={pick.task}
-            />
+            {/* A Captain's open questions for Cody, above the projects (OwnerQuestionRows.tsx). */}
+            <OwnerQuestionsSection />
             {groups.shown.map((g) => (
               <ProjectGroup key={g.project.id} group={g} folded={Boolean(folds[g.project.id])} treeFolds={treeFolds} selection={selection} pick={pick} drawer={drawer} />
             ))}
@@ -721,19 +658,6 @@ export const Sidebar = memo(function Sidebar({ rail = false, drawer = false, onE
         <button
           type="button"
           onClick={() => {
-            navigateApp("/schedules")
-            if (drawer) closeSidebarDrawer()
-          }}
-          title="Schedules"
-          aria-label="Schedules"
-          className={FOOTER_BUTTON}
-        >
-          <AlarmClock className="h-4 w-4 shrink-0" />
-          <span className={FOOTER_CAPTION}>Schedules</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
             openUsage()
             if (drawer) closeSidebarDrawer()
           }}
@@ -748,7 +672,7 @@ export const Sidebar = memo(function Sidebar({ rail = false, drawer = false, onE
           <BarChart3 className="h-4 w-4 shrink-0" />
           <span className={FOOTER_CAPTION}>Usage</span>
         </button>
-        <button type="button" onClick={() => openSettings("orchestrator")} title="Settings" aria-label="Settings" className={cx(FOOTER_BUTTON, "ml-auto")}>
+        <button type="button" onClick={() => openSettings()} title="Settings" aria-label="Settings" className={cx(FOOTER_BUTTON, "ml-auto")}>
           <SettingsIcon className="h-4 w-4 shrink-0" />
           <span className={FOOTER_CAPTION}>Settings</span>
         </button>
@@ -890,10 +814,12 @@ const ProjectGroup = memo(function ProjectGroup({ group, folded, treeFolds, sele
   const state = mark(selection, captainKey(project.id), project.id)
   const tasksId = `sidebar-tasks-${project.id}`
   const nameId = useId()
+  /** Its tasks' list holds its live rows and, below them, its "Done" row once it has a done task. */
+  const listed = rows.length > 0 || group.doneTotal > 0
   return (
     <div data-sidebar-group={project.id} className="pt-1">
       <div
-        {...treeItem(captainKey(project.id), 1, nameId, { expanded: rows.length ? !folded : null, current: state === "selected" })}
+        {...treeItem(captainKey(project.id), 1, nameId, { expanded: listed ? !folded : null, current: state === "selected" })}
         className={cx("flex items-center rounded-lg transition", FOCUS, state === "selected" ? SELECTED : cx("hover:bg-zinc-900", state === "inside" && INSIDE))}
       >
         <button
@@ -928,7 +854,7 @@ const ProjectGroup = memo(function ProjectGroup({ group, folded, treeFolds, sele
         <ProjectSettingsButton id={project.id} name={project.name} bright={state === "selected"} />
         <PinButton id={project.id} name={project.name} pinned={group.pin === "pinned"} bright={state === "selected"} />
       </div>
-      {!folded && rows.length > 0 && (
+      {!folded && listed && (
         <div id={tasksId} role="group" aria-label={`${project.name} tasks`} className={cx("space-y-px pt-px", PROJECT_TASKS)}>
           {rows.map((r) =>
             r.kids ? (
@@ -937,9 +863,69 @@ const ProjectGroup = memo(function ProjectGroup({ group, folded, treeFolds, sele
               <TaskRow key={r.task.id} row={r} spot="project" selected={selection.selected === taskKey(r.task.id, "project")} onPick={pick.task} />
             ),
           )}
+          {group.doneTotal > 0 && <RecentDone project={project} rows={group.done} total={group.doneTotal} selection={selection} onPick={pick.task} />}
         </div>
       )}
     </div>
+  )
+})
+
+/** The tree's keys for a project's "Done" row and its "Show more". */
+const doneHeadKey = (projectId: string) => `done:${projectId}`
+const doneMoreKey = (projectId: string) => `done-more:${projectId}`
+
+/**
+ * A project's done tasks, at the end of its list: one quiet "Done" row with their count, closed by default (in memory
+ * only, lib/sidebar.ts doneLists). Open, the newest done first (DONE_PAGE of them, a page more for each "Show more"),
+ * as one-line task rows at its tasks' indent; a click opens one as any row does. Only top-level tasks: a done task's
+ * sub-tasks are reached from it. It's a disclosure, not a mode: the live rows above never change.
+ */
+const RecentDone = memo(function RecentDone({ project, rows, total, selection, onPick }: { project: SidebarGroup["project"]; rows: SidebarRow[]; total: number; selection: Selection; onPick: Pick["task"] }) {
+  const open = rows.length > 0
+  const headId = useId()
+  const moreId = useId()
+  const listId = `sidebar-done-${project.id}`
+  const more = Math.min(DONE_PAGE, total - rows.length)
+  return (
+    <>
+      <div {...treeItem(doneHeadKey(project.id), 2, headId, { expanded: open })} className={cx("rounded-lg", FOCUS)}>
+        <button
+          type="button"
+          onClick={() => toggleDoneList(project.id)}
+          aria-expanded={open}
+          aria-controls={open ? listId : undefined}
+          {...OPEN_TOGGLE_PART}
+          id={headId}
+          title={open ? "Hide its done tasks" : "Show its recent done tasks, newest first"}
+          data-testid="sidebar-done"
+          className={cx(ROW_BOX, NEST_PAD, "grid grid-cols-[1.25rem_minmax(0,1fr)] items-center gap-x-2.5 text-xs text-zinc-500 hover:bg-zinc-900 hover:text-zinc-300")}
+        >
+          <span className="grid place-items-center" aria-hidden>
+            {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          </span>
+          <span className="min-w-0 truncate">
+            Done <span className="text-zinc-600 tabular-nums">{total}</span>
+            <span className="sr-only"> {total === 1 ? "task" : "tasks"}</span>
+          </span>
+        </button>
+      </div>
+      {open && (
+        <div id={listId} role="group" aria-label={`${project.name} done tasks`} className="space-y-px">
+          {rows.map((r) => (
+            <TaskRow key={r.task.id} row={r} spot="done" level={3} selected={selection.selected === taskKey(r.task.id, "done")} onPick={onPick} />
+          ))}
+          {more > 0 && (
+            <div {...treeItem(doneMoreKey(project.id), 3, moreId)} className={cx("rounded-lg", FOCUS)}>
+              <button type="button" onClick={() => showMoreDone(project.id)} {...openPart(moreId)} className={cx(ROW, NEST_PAD, "text-xs text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200")}>
+                <span className="w-5 shrink-0" aria-hidden />
+                Show {more} more
+                <span className="sr-only"> done {more === 1 ? "task" : "tasks"}, of {total - rows.length}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </>
   )
 })
 
@@ -971,7 +957,7 @@ function RunningBadge({ count, corner = false }: { count: number; corner?: boole
       data-testid="project-running"
       className={cx(
         "grid shrink-0 place-items-center rounded-full leading-none font-semibold tracking-normal tabular-nums",
-        // On the rail, the top right corner of its project's tile, sized as the Inbox's count there.
+        // On the rail, the top right corner of its project's tile, sized like the menu count.
         corner ? "absolute top-0 right-0 h-4 min-w-4 px-1 text-[10px] ring-2 ring-zinc-950" : "h-5 min-w-5 px-1.5 text-[11px]",
         CUE_DOT.working,
         "text-zinc-50 dark:text-zinc-950",
@@ -1043,13 +1029,11 @@ function PrName({ task }: { task: Task }) {
 }
 
 /**
- * A task: opens it in the side panel. `spot` says which list it's in (a task can be in "Waiting on you" and under its
- * project), so the copy Cody clicked is the one drawn selected. `project` (a "Waiting on you" row's) ends its name
- * and its tooltip with its project. One ready for Cody's review, or failed, ends with Mark done's ✓. Its icon alone
+ * A task opens in the side panel. One ready for Cody's review, or failed, ends with Mark done's ✓. Its icon alone
  * says its state, with a still dot when it works, asks or failed. A PR number links to GitHub beside the task button,
  * so each action has its own keyboard target.
  */
-export const TaskRow = memo(function TaskRow({ row, spot, selected, onPick, project }: { row: SidebarRow; spot: RowSpot; selected: boolean; onPick: Pick["task"]; project?: { name: string; color: Parameters<typeof projectColorStyle>[0]; icon?: string | null } }) {
+export const TaskRow = memo(function TaskRow({ row, spot, selected, onPick, level = 2 }: { row: SidebarRow; spot: RowSpot; selected: boolean; onPick: Pick["task"]; level?: number }) {
   const { task, dim, meta } = row
   const label = stateLabel(task)
   const prMeta = Boolean(task.prUrl)
@@ -1058,29 +1042,28 @@ export const TaskRow = memo(function TaskRow({ row, spot, selected, onPick, proj
   const closable = readyForReview(task.status) || task.status === "failed"
   return (
     <div
-      {...(tree ? treeItem(taskKey(task.id, spot), 2, id, { current: selected, action: closable }) : undefined)}
+      {...(tree ? treeItem(taskKey(task.id, spot), level, id, { current: selected, action: closable }) : undefined)}
       className={cx("flex items-center rounded-lg transition", tree && FOCUS, selected ? SELECTED : dim ? "text-zinc-500 hover:bg-zinc-900 hover:text-zinc-300" : "text-zinc-300 hover:bg-zinc-900")}
     >
       <button
         type="button"
-        onClick={(e) => onPick(task.id, spot, e)}
+        onClick={(e) => onPick(task.id, e)}
         onMouseDown={keepFocusForPick}
         data-open-task={task.id}
         {...(tree ? openPart(id) : { "aria-current": selected ? ("page" as const) : undefined })}
-        title={`${task.title} · ${label}${project ? ` · ${project.name}` : ""}`}
+        title={`${task.title} · ${label}`}
         className={cx(
           // One line at every width; the title gives space to the separate PR and check targets.
           ROW_BOX,
           "grid min-w-0 flex-1 content-center items-center gap-x-2.5 py-1",
           prMeta || !meta ? "grid-cols-[1.25rem_minmax(0,1fr)]" : "grid-cols-[1.25rem_minmax(0,1fr)_auto]",
           // Under a project, a task's icon sits past the chevron's column and its list's indent (NEST_PAD): in the
-          // sidebar, under the project's name; in the rail's tree, which sets none, under its tile.
-          spot === "project" && NEST_PAD,
+          // sidebar, under the project's name; in the rail's tree, which sets none, under its tile. Its "Done" list's too.
+          NEST_PAD,
         )}
       >
         <TaskRowTitle title={task.title} status={task.status} />
         <RowIcon task={task} label={label} dim={dim} />
-        {project?.name && <span className="sr-only">, {project.name}</span>}
         {prMeta && closable && <PrName task={task} />}
         {!prMeta && meta && <span aria-hidden={saysState(meta, label)} className={cx("col-start-3 row-start-1 text-xs leading-5 tabular-nums @max-[13rem]/side:hidden", (!dim && META_TONE[task.status]) || "text-zinc-500")}>{meta}</span>}
       </button>
@@ -1279,7 +1262,7 @@ const TreeRow = memo(function TreeRow({ row, depth, folded, controls, selected, 
         <button
           type="button"
           onClick={(e) => {
-            onPick(task.id, "project", e)
+            onPick(task.id, e)
             twice.onClick(e)
           }}
           onDoubleClick={twice.onDoubleClick}
@@ -1399,123 +1382,6 @@ function CoordinatorSettingsButton({ bright }: { bright?: boolean }) {
     </button>
   )
 }
-
-/** As wide as a project row's pin (ROW_TOOL), and gone where its gear goes (a zoomed phone's drawer): the Coordinator has no pin. */
-const PIN_PLACE = "w-8 shrink-0 pointer-fine:@max-[15rem]/side:w-6 pointer-coarse:w-11 pointer-coarse:@max-[15rem]/side:hidden"
-
-/** "Show fewer", in the head of the whole "Waiting on you" list: quiet, in the head's amber, 44px to a finger. */
-const FEWER = cx("relative z-1 mr-1 flex min-h-7 shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-medium whitespace-nowrap text-amber-200/80 hover:bg-amber-300/10 hover:text-amber-100 @max-[19rem]/side:mr-0 @max-[19rem]/side:px-1 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2.5 pointer-coarse:@max-[19rem]/side:px-1", FOCUS)
-/** What "Show fewer" does, for its tooltip and its name: back to the capped list. */
-const SHOW_CAPPED = `Show only the first ${WAITING_CAP}`
-/**
- * The head's " on you" goes where "Waiting", its count and "Fewer" need the row: a sidebar narrower than its default
- * (16rem less its border), a zoomed phone's drawer. A finger's "Fewer" is 44px wide, so it goes a little sooner. By
- * the sidebar's width only, never by what's open.
- */
-const HEAD_SHORT = "@max-[15.5rem]/side:sr-only pointer-coarse:@max-[16.5rem]/side:sr-only"
-/** The head of the whole list stays in view above its rows, on the section's own tint (opaque: rows pass under it). */
-const WAITING_STUCK = "sticky top-0 z-10 rounded-b-none border-b border-amber-300/15 bg-[color-mix(in_oklab,var(--color-amber-300)_3%,var(--color-zinc-950))]"
-
-/**
- * "Waiting on you": what asks Cody, failed, or has a PR to review, above the projects. It isn't a mode: it folds like
- * any group, says how many it holds, and is gone when nothing waits. Long lists stop at WAITING_CAP with "Show all n";
- * the whole list ends with "Show fewer", and its head, which stays in view while it scrolls, has one too, so the
- * projects under it are never a long scroll away. `mixed`: its tasks are from more than one project, so each run of
- * rows from one project sits under that project's name.
- */
-const WaitingOnYou = memo(function WaitingOnYou({ rows, questions, questionsShown, closing, total, hidden, mixed, asks, folded, expanded, onExpand, selection, onPick }: {
-  rows: SidebarRow[]
-  /** A Captain's questions for Cody, first, `questionsShown` of them (OwnerQuestionRows). */
-  questions: readonly OwnerQuestion[]
-  questionsShown: number
-  closing: ReadonlySet<string>
-  total: number
-  hidden: number
-  mixed: boolean
-  asks: boolean
-  folded: boolean
-  expanded: boolean
-  onExpand: (all: boolean) => void
-  selection: Selection
-  onPick: Pick["task"]
-}) {
-  const projects = useProjects()
-  const colors = useTiles().colors
-  // Each row's project line, the same object across renders so the memo'd rows can skip.
-  const lines = useMemo(() => new Map((projects.data ?? []).map((p) => [p.id, { name: p.name, color: colors.get(p.id), icon: p.iconUrl }])), [projects.data, colors])
-  const headId = useId()
-  const moreId = useId()
-  if (!total) return null
-  const inside = selection.inside === WAITING_FOLD
-  /** The whole list is on screen, and it's longer than the cap: "Show fewer" takes it back. */
-  const whole = expanded && total > WAITING_CAP
-  /** Then its head stays in view while the list scrolls, with a "Show fewer" of its own. */
-  const stuck = whole && !folded
-  const fewer = () => onExpand(false)
-  return (
-    <div data-sidebar-group={WAITING_FOLD} className="mt-1 mb-2 rounded-lg border border-amber-300/15 bg-amber-300/[0.03]">
-      {/* The fold button covers the whole head (its ::after), under "Show fewer": one row, two targets. */}
-      <div {...treeItem(WAITING_HEAD, 1, headId, { expanded: !folded })} className={cx("flex items-center rounded-lg", FOCUS, stuck ? WAITING_STUCK : "relative")}>
-        <button
-          type="button"
-          onClick={() => toggleSidebarFold(WAITING_FOLD)}
-          aria-expanded={!folded}
-          {...OPEN_TOGGLE_PART}
-          id={headId}
-          className={cx("flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg pl-2 text-left text-[11px] font-semibold tracking-wider text-amber-200/80 uppercase after:absolute after:inset-0 after:rounded-lg hover:text-amber-100 @max-[19rem]/side:gap-1.5 @max-[19rem]/side:tracking-wide pointer-coarse:min-h-11", FOCUS, inside && INSIDE)}
-        >
-          <Inbox className="h-3.5 w-3.5 shrink-0" aria-hidden />
-          {/* Narrow, "Waiting" alone fits; the rest stays in its name. */}
-          <span className="min-w-0 truncate">
-            Waiting<span className={HEAD_SHORT}> on you</span>
-          </span>
-          <Badge count={total} asks={asks} className="h-4 min-w-4 px-1 text-[10px]" />
-        </button>
-        {stuck && (
-          // It goes with the click, so the press doesn't take the focus to it. Under 19rem it's "Fewer", to fit.
-          <button type="button" onClick={fewer} onMouseDown={(e) => e.preventDefault()} tabIndex={-1} title={SHOW_CAPPED} aria-label={`Show fewer: ${SHOW_CAPPED.toLowerCase()}`} className={FEWER}>
-            <span className="@max-[19rem]/side:hidden">Show fewer</span>
-            <span className="@min-[19rem]/side:hidden">Fewer</span>
-          </button>
-        )}
-        <span className="mr-2 ml-1.5 shrink-0 text-amber-200/50 @max-[19rem]/side:mr-1.5" aria-hidden>{folded ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}</span>
-      </div>
-      {!folded && (
-        <div role="group" aria-label="Waiting on you" className="space-y-px px-1 pb-1">
-          <OwnerQuestionRows questions={questions} closing={closing} limit={questionsShown} projects={lines} />
-          {rows.map((r, i) => {
-            const project = lines.get(r.task.projectId) ?? NO_PROJECT
-            return (
-              <Fragment key={r.task.id}>
-                {/* The row's own name ends with its project, so this line is for the eye only. */}
-                {mixed && project.name && rows[i - 1]?.task.projectId !== r.task.projectId && (
-                  <div aria-hidden className={cx("grid grid-cols-[1.25rem_minmax(0,1fr)] items-center gap-x-2.5 px-2 text-xs leading-4 text-zinc-400", i ? "pt-1.5" : "pt-1")}>
-                    {/* The project's square, as under More projects: a round dot here would read as a task's state. */}
-                    <span className="grid place-items-center"><span style={projectColorStyle(project.color)} className="h-2 w-2 rounded-[2px] bg-(--pc)" /></span>
-                    <span className="min-w-0 truncate">{project.name}</span>
-                  </div>
-                )}
-                <TaskRow row={r} spot="waiting" selected={selection.selected === taskKey(r.task.id, "waiting")} onPick={onPick} project={project} />
-              </Fragment>
-            )
-          })}
-          {(hidden > 0 || whole) && (
-            <div {...treeItem(WAITING_MORE, 2, moreId)} className={cx("rounded-lg", FOCUS)}>
-              <button type="button" onClick={whole ? fewer : () => onExpand(true)} {...openPart(moreId)} title={whole ? SHOW_CAPPED : undefined} className={cx(ROW, "text-xs text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200")}>
-                <span className="w-5 shrink-0" aria-hidden />
-                {whole ? "Show fewer" : `Show all ${total}`}
-                {whole && <span className="sr-only">: {SHOW_CAPPED.toLowerCase()}</span>}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  )
-})
-
-const NO_PROJECT = { name: "", color: undefined }
-const NO_QUESTIONS: OwnerQuestion[] = []
 
 /** The sidebar's empty states: what happened, then the one thing to do about it. */
 const EMPTY = "px-2 pt-4 text-xs leading-relaxed text-zinc-500"

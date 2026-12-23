@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import type { DB } from "./db.js"
 import type { ArchiveKind } from "./archive.js"
 import { redactPrivateKeys, redactValues } from "./redact.js"
-import { BOX_SIZES, TASK_STATUSES, WAIT_FIXES, shouldNotify, weakerSource } from "../shared/types.js"
+import { BOX_SIZES, EFFORTS, TASK_STATUSES, WAIT_FIXES, shouldNotify, weakerSource } from "../shared/types.js"
 import { activityLine } from "../shared/activity.js"
 import { normalizeQuestions, type AskQuestion } from "../shared/askQuestions.js"
 import { todaysRaise } from "./cloudLimit.js"
@@ -11,7 +11,7 @@ import { parsePriority, type TaskPriority } from "../shared/priority.js"
 import { normalizeRunner, parseRunsOn, type Runner } from "../shared/runner.js"
 import { normalizeLabel } from "../shared/machines.js"
 import { DEFAULT_IDENTITY_ID } from "../shared/identities.js"
-import { DEFAULT_AGENT_CLI, isAgentCli, type AgentCli } from "../shared/agentCli.js"
+import { DEFAULT_AGENT_CLI, isAgentCli, isManagerCli, type AgentCli } from "../shared/agentCli.js"
 import { isProjectColor, type ProjectColor } from "../shared/projectColors.js"
 import { isCaptainIcon, type CaptainIconId } from "../shared/captainIcons.js"
 import { PROJECT_ICON_FILE, projectIconUrl } from "../shared/projectIcons.js"
@@ -60,16 +60,13 @@ import type {
   ProjectNote,
   NoteSuggestion,
   NoteSuggestionStatus,
-  CatchUp,
-  Schedule,
-  ScheduleRun,
-  ScheduleRunStatus,
-  ScheduleTarget,
   SideThread,
   SideThreadKind,
   SideThreadMessage,
   SideThreadRole,
+  ThreadPicks,
   Task,
+  TaskModel,
   WaitFor,
   TaskCompactionRecord,
   TaskMessage,
@@ -99,12 +96,17 @@ interface SideThreadRow {
   seen_at: number | null
   replies: number
   last_answer_at: number | null
+  harness: string | null
+  model: string | null
+  effort: string | null
+  first_ask: string | null
 }
 
 /** A thread row with its reply count and newest answer, for sideThreadFrom. */
 const SIDE_THREAD_SELECT = `SELECT t.*,
   (SELECT COUNT(*) FROM side_thread_messages m WHERE m.thread_id = t.id AND m.role IN ('user', 'assistant')) AS replies,
-  (SELECT MAX(m.created_at) FROM side_thread_messages m WHERE m.thread_id = t.id AND m.role IN ('assistant', 'error')) AS last_answer_at
+  (SELECT MAX(m.created_at) FROM side_thread_messages m WHERE m.thread_id = t.id AND m.role IN ('assistant', 'error')) AS last_answer_at,
+  (SELECT substr(m.content, 1, 200) FROM side_thread_messages m WHERE m.thread_id = t.id AND m.role = 'user' ORDER BY m.created_at ASC, m.rowid ASC LIMIT 1) AS first_ask
   FROM side_threads t`
 
 /** busy is the runner's to say (SideThreads.decorate); a row alone is never busy. */
@@ -123,6 +125,10 @@ function sideThreadFrom(r: SideThreadRow): SideThread {
     resolvedAt: r.resolved_at,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
+    harness: isManagerCli(r.harness) ? r.harness : null,
+    model: r.model || null,
+    effort: (EFFORTS as readonly string[]).includes(r.effort ?? "") ? (r.effort as Effort) : null,
+    ...(r.first_ask ? { title: r.first_ask } : {}),
   }
 }
 
@@ -206,7 +212,6 @@ export interface TaskRow {
   created_at: number
   updated_at: number
   last_active_at: number
-  schedule_id: string | null
   context_tokens: number | null
   context_window: number | null
   compact_pending: number
@@ -230,7 +235,7 @@ export interface TaskRow {
   /** Where it last ran once its box let it go: a Place plus leftAt (Task.placement.last). */
   last_place_json?: string | null
   placed_how?: string | null
-  /** Who started the task: cody, orchestrator, captain:<project>, schedule or hook:<hook>; null on old rows. */
+  /** Who started the task: cody, orchestrator, captain:<project> or hook:<hook> (schedule on old rows); null on old rows. */
   source: string | null
   pr_head_sha: string | null
   pr_labels_json: string | null
@@ -254,8 +259,16 @@ export interface TaskRow {
   root_task_id?: string | null
   /** How deep in its tree: 0 top level, 1 a parent's child, and so on. */
   subtask_depth?: number
-  /** 1: runs where its parent runs and shares its parent's slot (runs_on "same"). */
+  /** 1: runs where its parent runs (runs_on "same"); on a box it shares its parent's slot, on this computer it takes its own. */
   with_parent?: number
+  /** The turn that waits for its sub-tasks and gave up its slot on this computer meanwhile (Store.parkTurn); counts only while it equals current_turn_id. */
+  parked_turn_id?: string | null
+  /** The runner's wait_for_subtasks wait that parked it: the slot comes back in slot-<id>.json. */
+  park_wait_id?: string | null
+  /** When it parked. */
+  parked_at?: number | null
+  /** 1: its wait is over and it asks for a slot back (Store.wantSlotBack). */
+  park_resume?: number
   /** The owner's place for it among its siblings in the sidebar (Store.orderTasks); null: the automatic order. */
   sort_order?: number | null
   /** What Mark done closed it from (DoneFrom, as JSON), for Reopen; null once it leaves done another way. */
@@ -299,76 +312,8 @@ export interface TaskTurnRow {
   login_id: string | null
   /** The box it ran on; null for turns from before it was recorded. */
   box_id: string | null
-}
-
-interface ScheduleRunRow {
-  id: string
-  schedule_id: string
-  status: ScheduleRunStatus
-  reason: ScheduleRun["reason"]
-  prompt: string
-  due_at: number
-  chat_message_id: string | null
-  error: string | null
-  created_at: number
-  started_at: number | null
-  finished_at: number | null
-}
-
-interface ScheduleRow {
-  id: string
-  target: ScheduleTarget
-  project_id: string | null
-  runs_on: Runner | null
-  name: string
-  cron: string
-  timezone: string
-  prompt: string
-  enabled: number
-  catch_up: CatchUp
-  allow_overlap: number
-  next_run_at: number | null
-  last_run_at: number | null
-  last_task_id: string | null
-  last_skip_reason: string | null
-  run_count: number
-  qstash_id: string | null
-  created_at: number
-  updated_at: number
-}
-
-export type SchedulePatch = Partial<{
-  runsOn: Runner | null
-  name: string
-  cron: string
-  timezone: string
-  prompt: string
-  enabled: boolean
-  catchUp: CatchUp
-  allowOverlap: boolean
-  nextRunAt: number | null
-  lastRunAt: number | null
-  lastTaskId: string | null
-  lastSkipReason: string | null
-  runCount: number
-  qstashId: string | null
-}>
-
-const SCHEDULE_COLUMNS: Record<keyof SchedulePatch, string> = {
-  runsOn: "runs_on",
-  name: "name",
-  cron: "cron",
-  timezone: "timezone",
-  prompt: "prompt",
-  enabled: "enabled",
-  catchUp: "catch_up",
-  allowOverlap: "allow_overlap",
-  nextRunAt: "next_run_at",
-  lastRunAt: "last_run_at",
-  lastTaskId: "last_task_id",
-  lastSkipReason: "last_skip_reason",
-  runCount: "run_count",
-  qstashId: "qstash_id",
+  /** The model its CLI said it runs on (an alias's real model, a harness's default); null until it says. */
+  ran_model: string | null
 }
 
 /** An unseen Captain notice, with what its WakeLoopGuard counts it by and its meta (a notes retro's suggestion ids). */
@@ -527,6 +472,8 @@ export interface ClaudeUsageRow {
   raw_usage_json: string
   /** What the CLI reported: the session's running token totals (TokenUsage JSON), or null. */
   reported_usage_json: string | null
+  /** The side thread it was for (its spend is still its chat's), or null. */
+  thread_id: string | null
 }
 
 /** A window's last reading for a login (shared/loginLimits.ts LimitWindow). */
@@ -662,6 +609,14 @@ type TaskPatch = Partial<{
   doneFrom: DoneFrom | null
   reopenedMergedPr: string | null
 }>
+
+/** SQL (tasks as `t`): its turn is parked while it waits for its sub-tasks (Store.parkTurn), holding no slot. */
+const PARKED = "t.parked_turn_id IS NOT NULL AND t.parked_turn_id IS t.current_turn_id"
+/**
+ * SQL (tasks as `t`): it holds an agent slot where it is: a turn id, or starting or working (a turn id that isn't
+ * written yet, or a launch that outlived it, still runs an agent), unless that turn is parked.
+ */
+const HOLDS_SLOT = `(t.current_turn_id IS NOT NULL OR t.status IN ('starting', 'working')) AND NOT (${PARKED})`
 
 const TASK_COLUMNS: Record<keyof TaskPatch, string> = {
   agentCli: "agent_cli",
@@ -864,7 +819,10 @@ interface TaskLookups {
   /** Its card line when it has no summary (shared/activity.ts). */
   activity(taskId: string): string | null
   runner(projectId: string): Runner
+  /** Its latest turn's model and effort (Task.turnModel); null before its first turn. */
+  lastTurn(taskId: string): LastTurn | null
 }
+type LastTurn = Pick<TaskTurnRow, "model" | "effort" | "ran_model">
 const NO_PENDING = { n: 0, v: 0, d: 0, t: 0 }
 const NO_SPEND = { costUsd: 0, totalTokens: 0 }
 /** A task's latest assistant and tool lines, newest first: the first that makes a card line is its activity. */
@@ -1558,9 +1516,17 @@ export class Store {
           .all(arg) as ({ task_id: string } & typeof NO_SPEND)[]
       ).map(({ task_id, ...s }) => [task_id, s]),
     )
+    // The latest turn's row (SQLite takes bare columns from the MAX row), from the task_turns_task index. `*`, not a
+    // column list, so a store on a database migrated part way (a test seeding old rows) reads it before ran_model exists.
+    const lastTurn = new Map(
+      (
+        this.db.prepare(`SELECT *, MAX(started_at) FROM task_turns WHERE ${scope} GROUP BY task_id`).all(arg) as ({ task_id: string } & Partial<LastTurn>)[]
+      ).map(({ task_id, model, effort, ran_model }) => [task_id, { model: model ?? null, effort: effort ?? null, ran_model: ran_model ?? null }]),
+    )
     let activity: ReturnType<DB["prepare"]> | undefined
     const runners = new Map<string, Runner>()
     return {
+      lastTurn: (id) => lastTurn.get(id) ?? null,
       pending: (id) => pending.get(id) ?? NO_PENDING,
       spend: (id) => spend.get(id) ?? NO_SPEND,
       activity: (id) => activityOf((activity ??= this.db.prepare(ACTIVITY_SQL)).all(id)),
@@ -1603,7 +1569,6 @@ export class Store {
       pendingCount: pending.n,
       queueRev: pending.n ? `${pending.n}.${pending.v}.${pending.d}.${pending.t}` : "",
       lastArchivedAt: row.last_archived_at,
-      scheduleId: row.schedule_id ?? null,
       startedBy: row.source ?? null,
       outcome: parseOutcome(row.outcome),
       contextTokens: row.context_tokens ?? null,
@@ -1613,6 +1578,7 @@ export class Store {
       agentCli: taskAgentCli(row),
       model: row.model ?? null,
       effort: row.effort ?? null,
+      turnModel: this.turnModelOf(row, lookups.lastTurn(row.id)),
       claudeCostUsd: usage.costUsd,
       claudeTokens: usage.totalTokens,
       routingRule: row.routing_rule ?? null,
@@ -1637,6 +1603,35 @@ export class Store {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     }
+  }
+
+  /**
+   * Task.turnModel: its latest turn's model as the CLI named it, else as the turn asked for it; before its first turn,
+   * what that will ask for (nextTurnModel, from the task's pins, routing and Settings), else its own pins.
+   */
+  private turnModelOf(row: TaskRow, last: LastTurn | null): TaskModel | null {
+    if (last) {
+      const asked = last.model || null
+      return { model: last.ran_model || asked, effort: last.effort ?? null, from: last.ran_model ? "ran" : "asked", asked }
+    }
+    let next: Pick<TaskModel, "model" | "effort"> | null = null
+    try {
+      // A done task that never ran keeps its pins: it starts no turn, and every list read would resolve it again.
+      if (row.status !== "done") next = this.nextTurnModel?.(row) ?? null
+    } catch {
+      // A model the harness refuses: the turn will fail with it; the task's own pins say what it asked for.
+    }
+    const model = next ? next.model : (row.model ?? null)
+    const effort = next ? next.effort : (row.effort ?? null)
+    return model || effort ? { model, effort, from: "next", asked: model } : null
+  }
+
+  /** What a task's next turn asks for (TaskManager.agentSettings), set by TaskManager; null leaves it to the task's pins. */
+  nextTurnModel: ((row: TaskRow) => Pick<TaskModel, "model" | "effort"> | null) | null = null
+
+  /** A turn's CLI said which model it runs on (the runner's "model" event): Task.turnModel shows it. False for another task's turn. */
+  setTurnRanModel(taskId: string, turnId: string, model: string): boolean {
+    return this.db.prepare("UPDATE task_turns SET ran_model = ? WHERE id = ? AND task_id = ? AND ran_model IS NOT ?").run(model, turnId, taskId, model).changes > 0
   }
 
   /** A box as Task.placement shows it: its kind, and for worker boxes who made it and its size. */
@@ -1737,6 +1732,22 @@ export class Store {
     return ids ? rows.filter((r) => ids.includes(r.id)) : rows
   }
 
+  /**
+   * Tasks with no PR that may have one on GitHub (PrTracker.discover): they have a branch (their own, or the one their
+   * turn-end push found checked out) and aren't done. `ids`: only these; else those updated since `since`, newest
+   * first, at most `limit`.
+   */
+  listPrlessBranchRows(opts: { ids?: string[]; since?: number; limit?: number } = {}): TaskRow[] {
+    const where = "(pr_url IS NULL OR pr_url = '') AND status != 'done' AND ((branch IS NOT NULL AND branch != '') OR push_state_json IS NOT NULL)"
+    if (opts.ids) {
+      if (!opts.ids.length) return []
+      return this.db.prepare(`SELECT * FROM tasks WHERE ${where} AND id IN (${opts.ids.map(() => "?").join(", ")})`).all(...opts.ids) as TaskRow[]
+    }
+    return this.db
+      .prepare(`SELECT * FROM tasks WHERE ${where} AND updated_at >= ? ORDER BY updated_at DESC LIMIT ?`)
+      .all(opts.since ?? 0, opts.limit ?? -1) as TaskRow[]
+  }
+
   /** A PR was opened from Box Yard at `at` (`key`: prViewKey). A later view never moves it back. */
   recordPrView(key: string, at: number) {
     this.db.prepare("INSERT INTO pr_views (pr_key, viewed_at) VALUES (?, ?) ON CONFLICT(pr_key) DO UPDATE SET viewed_at = MAX(viewed_at, excluded.viewed_at)").run(key, at)
@@ -1797,7 +1808,6 @@ export class Store {
     prompt: string
     env?: Record<string, string>
     branch?: string | null
-    scheduleId?: string | null
     model?: string | null
     effort?: Effort | null
     routingRule?: string | null
@@ -1830,8 +1840,8 @@ export class Store {
     const id = input.id ?? newId("task")
     this.db
       .prepare(
-        `INSERT INTO tasks (id, project_id, title, prompt, status, session_id, branch, env_json, schedule_id, model, effort, routing_rule, routing_reason, created_at, updated_at, last_active_at)
-         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, project_id, title, prompt, status, session_id, branch, env_json, model, effort, routing_rule, routing_reason, created_at, updated_at, last_active_at)
+         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1841,7 +1851,6 @@ export class Store {
         randomUUID(),
         input.branch ?? null,
         JSON.stringify(input.env ?? {}),
-        input.scheduleId ?? null,
         input.model ?? null,
         input.effort ?? null,
         input.routingRule ?? null,
@@ -2023,19 +2032,63 @@ export class Store {
   }
 
   slotsInUse(boxId: string, except?: string): number {
-    const row = this.db
-      .prepare(`SELECT COUNT(*) AS n FROM tasks WHERE box_id = ? AND id != ? AND (current_turn_id IS NOT NULL OR status IN ('starting', 'working'))`)
-      .get(boxId, except ?? "") as { n: number }
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE t.box_id = ? AND t.id != ? AND ${HOLDS_SLOT}`).get(boxId, except ?? "") as { n: number }
     return row.n
   }
 
-  /** The agents running on a box (or this computer), oldest task first, with their projects' limits (server/agentLimits.ts). */
+  /**
+   * The agents running on a box (or this computer), oldest task first, with their projects' limits (server/agentLimits.ts).
+   * A turn parked while it waits for its sub-tasks (parkTurn) isn't one: its slot is theirs meanwhile.
+   */
   boxAgents(boxId: string, except?: string): BoxAgent[] {
-    return this.boxAgentRows(
-      "t.box_id = ? AND t.id != ? AND (t.current_turn_id IS NOT NULL OR t.status IN ('starting', 'working')) ORDER BY t.created_at ASC, t.rowid ASC",
-      boxId,
-      except ?? "",
-    )
+    return this.boxAgentRows(`t.box_id = ? AND t.id != ? AND ${HOLDS_SLOT} ORDER BY t.created_at ASC, t.rowid ASC`, boxId, except ?? "")
+  }
+
+  /** Turns on a box (this computer) parked while they wait for their sub-tasks (parkTurn). */
+  parkedTurns(boxId: string): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE t.box_id = ? AND ${PARKED}`).get(boxId) as { n: number }
+    return row.n
+  }
+
+  /**
+   * A turn on this computer waits for its sub-tasks (wait_for_subtasks): it gives up its slot, so they can take it, until
+   * its wait is over and it gets one back (claimParkedSlot). False when `turnId` isn't its running turn.
+   */
+  parkTurn(taskId: string, turnId: string, waitId: string, now = Date.now()): boolean {
+    const res = this.db
+      .prepare("UPDATE tasks SET parked_turn_id = ?, park_wait_id = ?, parked_at = ?, park_resume = 0 WHERE id = ? AND current_turn_id = ?")
+      .run(turnId, waitId, now, taskId, turnId)
+    return res.changes > 0
+  }
+
+  /** Its wait `waitId` is over: the parked turn asks for a slot back. False when that wait isn't parked (any more). */
+  wantSlotBack(taskId: string, waitId: string): boolean {
+    const res = this.db
+      .prepare("UPDATE tasks SET park_resume = 1 WHERE id = ? AND park_wait_id = ? AND parked_turn_id IS NOT NULL AND parked_turn_id IS current_turn_id")
+      .run(taskId, waitId)
+    return res.changes > 0
+  }
+
+  /** Parked turns whose wait is over, asking for their slot back (claimParkedSlot). */
+  slotBackWanted(): TaskRow[] {
+    return this.db.prepare(`SELECT * FROM tasks t WHERE ${PARKED} AND t.park_resume = 1`).all() as TaskRow[]
+  }
+
+  /**
+   * A parked turn takes a slot on its box (this computer) again, like claimTurnSlot: in one write transaction, only
+   * while one is free (`slots`) and the projects' own limits let it. Refused (false) when there's none, or it isn't
+   * parked and asking any more; nothing changes then.
+   */
+  claimParkedSlot(taskId: string, boxId: string, slots: number): boolean {
+    return this.db.transaction(() => {
+      const row = this.db.prepare(`SELECT t.id FROM tasks t WHERE t.id = ? AND t.box_id = ? AND ${PARKED} AND t.park_resume = 1`).get(taskId, boxId)
+      if (!row) return false
+      const agent = this.boxAgent(taskId)
+      const running = this.boxAgents(boxId, taskId)
+      if (!agent || running.length >= slots || limitBlock(agent, running)) return false
+      this.db.prepare("UPDATE tasks SET parked_turn_id = NULL, park_wait_id = NULL, parked_at = NULL, park_resume = 0 WHERE id = ?").run(taskId)
+      return true
+    }).immediate()
   }
 
   /** A task as server/agentLimits.ts weighs it, wherever it is now. */
@@ -2068,7 +2121,8 @@ export class Store {
       // The box's slots (Settings › Local agents on this computer), and the projects' own limits (server/agentLimits.ts).
       const agent = this.boxAgent(taskId)
       const running = this.boxAgents(boxId, taskId)
-      // Infinity: a sub-task in its parent's slot (TaskManager.parentBox), which no box or project limit holds back.
+      // Infinity: a sub-task in its parent's slot on a box (TaskManager.parentBox), which no box or project limit holds
+      // back. Never on this computer: every turn there takes one of Settings › Local agents' slots.
       if (!agent || (slots !== Infinity && (running.length >= slots || limitBlock(agent, running)))) return false
       this.updateTask(taskId, { ...patch, boxId })
       return true
@@ -2851,15 +2905,20 @@ export class Store {
     return rows.map((r) => ({ id: r.id, role: r.role, content: r.content, meta: json(r.meta_json, null), createdAt: r.created_at }))
   }
 
-  createSideThread(input: { id?: string; projectId: string | null; anchorId: string; quote: string; sessionId: string; kind?: SideThreadKind; parentId?: string | null }): SideThread {
+  createSideThread(input: { id?: string; projectId: string | null; anchorId: string; quote: string; sessionId: string; kind?: SideThreadKind; parentId?: string | null; picks?: ThreadPicks }): SideThread {
     const now = Date.now()
     const id = input.id ?? newId("thr")
     this.db
       .prepare(
-        "INSERT INTO side_threads (id, project_id, anchor_id, kind, parent_id, quote, session_id, started, context, created_at, updated_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)",
+        "INSERT INTO side_threads (id, project_id, anchor_id, kind, parent_id, quote, session_id, started, context, created_at, updated_at, seen_at, harness, model, effort) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?)",
       )
-      .run(id, input.projectId, input.anchorId, input.kind ?? "ask", input.parentId ?? null, input.quote, input.sessionId, now, now, now)
+      .run(id, input.projectId, input.anchorId, input.kind ?? "ask", input.parentId ?? null, input.quote, input.sessionId, now, now, now, input.picks?.harness ?? null, input.picks?.model ?? null, input.picks?.effort ?? null)
     return this.getSideThread(id)!
+  }
+
+  /** A thread's own harness, model and effort (null: its chat's). Its next turn runs on them. */
+  setSideThreadPicks(id: string, picks: ThreadPicks) {
+    this.db.prepare("UPDATE side_threads SET harness = ?, model = ?, effort = ? WHERE id = ?").run(picks.harness ?? null, picks.model ?? null, picks.effort ?? null, id)
   }
 
   /** The threads asked from inside this one (parent_id), oldest first. */
@@ -2905,9 +2964,9 @@ export class Store {
   }
 
   /** The thread's Claude session, and whether a run has created it yet. */
-  sideThreadSession(id: string): { sessionId: string; started: boolean } | null {
-    const r = this.db.prepare("SELECT session_id, started FROM side_threads WHERE id = ?").get(id) as { session_id: string; started: number } | undefined
-    return r ? { sessionId: r.session_id, started: r.started === 1 } : null
+  sideThreadSession(id: string): { sessionId: string; started: boolean; cli: string | null } | null {
+    const r = this.db.prepare("SELECT session_id, started, session_cli FROM side_threads WHERE id = ?").get(id) as { session_id: string; started: number; session_cli: string | null } | undefined
+    return r ? { sessionId: r.session_id, started: r.started === 1, cli: r.session_cli } : null
   }
 
   /** A chat's side threads, oldest first. */
@@ -2921,10 +2980,10 @@ export class Store {
   }
 
   /** A run created the thread's session (and how it got its context). */
-  startSideThread(id: string, context: "fork" | "summary", sessionId?: string) {
+  startSideThread(id: string, context: "fork" | "summary", sessionId?: string, cli?: string) {
     this.db
-      .prepare("UPDATE side_threads SET started = 1, context = ?, session_id = COALESCE(?, session_id), updated_at = ? WHERE id = ?")
-      .run(context, sessionId ?? null, Date.now(), id)
+      .prepare("UPDATE side_threads SET started = 1, context = ?, session_id = COALESCE(?, session_id), session_cli = COALESCE(?, session_cli), updated_at = ? WHERE id = ?")
+      .run(context, sessionId ?? null, cli ?? null, Date.now(), id)
   }
 
   deleteSideThread(id: string): boolean {
@@ -3082,7 +3141,7 @@ export class Store {
   }
 
   /**
-   * A quiet run's notices (like "Schedule … started a run") are never forwarded: mark every unseen one about
+   * A quiet run's notices (like "hook … started a new task") are never forwarded: mark every unseen one about
    * the task as seen, for its Captain and for the Coordinator, so neither wakes up or reads them later.
    */
   dropTaskNotices(taskId: string) {
@@ -3182,6 +3241,8 @@ export class Store {
     projectId?: string | null
     turnId?: string | null
     sessionId?: string | null
+    /** A side thread's run: the thread (its spend stays its chat's: Store.threadSpend reads it apart). */
+    threadId?: string | null
     model?: string | null
     startedAt: number
     endedAt: number
@@ -3214,8 +3275,8 @@ export class Store {
         `INSERT INTO claude_usage
           (id, source, run_kind, task_id, project_id, turn_id, session_id, model, started_at, ended_at, duration_ms,
            input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens, total_tokens, cost_usd, reported_cost_usd, cost_estimated, raw_usage_json, login_id,
-           reported_usage_json, harness)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           reported_usage_json, harness, thread_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         newId("cu"),
@@ -3241,6 +3302,7 @@ export class Store {
         input.loginId ?? null,
         reportedTokens ? JSON.stringify(reportedTokens) : null,
         input.harness ?? null,
+        input.threadId ?? null,
       )
     return costUsd
   }
@@ -3457,14 +3519,13 @@ export class Store {
     const claude = this.db
       .prepare(
         `SELECT u.source, u.project_id AS projectId, p.name AS projectName, u.task_id AS taskId, t.title AS taskTitle,
-          t.schedule_id AS scheduleId, s.name AS scheduleName, u.model, u.started_at AS startedAt, u.duration_ms AS durationMs,
+          u.model, u.started_at AS startedAt, u.duration_ms AS durationMs,
           u.cost_usd AS costUsd, u.input_tokens AS inputTokens, u.cache_creation_input_tokens AS cacheCreationInputTokens,
           u.cache_read_input_tokens AS cacheReadInputTokens, u.output_tokens AS outputTokens, u.total_tokens AS totalTokens,
           u.login_id AS loginId, COALESCE(l.label, ls.label) AS loginLabel, COALESCE(l.last4, ls.last4) AS loginLast4
          FROM claude_usage u
          LEFT JOIN projects p ON p.id = u.project_id
          LEFT JOIN tasks t ON t.id = u.task_id
-         LEFT JOIN schedules s ON s.id = t.schedule_id
          LEFT JOIN agent_logins l ON l.id = u.login_id
          LEFT JOIN agent_login_status ls ON ls.login_id = u.login_id
          WHERE u.started_at >= ? AND u.started_at < ?`,
@@ -3607,6 +3668,21 @@ export class Store {
   captainSpend(projectId: string): SpendBreakdown {
     const rows = readLedgerClaude(this.db.prepare(`${SPEND_SQL} WHERE ${CAPTAIN_USAGE_IS} AND u.project_id = ?`).all(projectId)) as SpendRow[]
     return buildSpend({ scope: "captain", rows, sessionRates: this.dipRates(rows) })
+  }
+
+  /**
+   * A side thread's cost breakdown: its own runs. They are part of its chat's spend too (the Captain's or the
+   * Coordinator's, by source), and only of that: the thread's figure is a view of them, never added to another total.
+   */
+  threadSpend(threadId: string): SpendBreakdown {
+    const rows = readLedgerClaude(this.db.prepare(`${SPEND_SQL} WHERE u.thread_id = ?`).all(threadId)) as SpendRow[]
+    return buildSpend({ scope: "thread", rows, sessionRates: this.dipRates(rows) })
+  }
+
+  /** The Coordinator's cost breakdown: its chat, compactions and side threads (the Usage page's Coordinator line). */
+  coordinatorSpend(): SpendBreakdown {
+    const rows = readLedgerClaude(this.db.prepare(`${SPEND_SQL} ${COORDINATOR_USAGE_WHERE}`).all()) as SpendRow[]
+    return buildSpend({ scope: "coordinator", rows, sessionRates: this.dipRates(rows) })
   }
 
   /** $/token for the sessions of `rows`' dip bookings, from every run of each (as the ledger reprices them). */
@@ -4075,188 +4151,6 @@ export class Store {
       .prepare(`SELECT * FROM turn_timings WHERE ${where.join(" AND ")} ORDER BY ended_at DESC LIMIT ?`)
       .all(...args, filter.limit ?? 5000) as TurnTimingRow[]
     return rows.map(timingFromRow)
-  }
-
-  // ---------- schedules ----------
-
-  private scheduleFromRow(r: ScheduleRow): Schedule {
-    return {
-      id: r.id,
-      target: r.target,
-      projectId: r.project_id,
-      runsOn: parseRunsOn(r.runs_on),
-      name: r.name,
-      cron: r.cron,
-      timezone: r.timezone,
-      prompt: r.prompt,
-      enabled: Boolean(r.enabled),
-      catchUp: r.catch_up,
-      allowOverlap: Boolean(r.allow_overlap),
-      nextRunAt: r.next_run_at,
-      lastRunAt: r.last_run_at,
-      lastTaskId: r.last_task_id,
-      lastSkipReason: r.last_skip_reason,
-      runCount: r.run_count,
-      qstashId: r.qstash_id,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    }
-  }
-
-  listSchedules(filter: { projectId?: string; target?: ScheduleTarget } = {}): Schedule[] {
-    const where: string[] = []
-    const args: string[] = []
-    if (filter.projectId) (where.push("project_id = ?"), args.push(filter.projectId))
-    if (filter.target) (where.push("target = ?"), args.push(filter.target))
-    const rows = this.db.prepare(`SELECT * FROM schedules ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at ASC`).all(...args)
-    return (rows as ScheduleRow[]).map((r) => this.scheduleFromRow(r))
-  }
-
-  getSchedule(id: string): Schedule | null {
-    const row = this.db.prepare("SELECT * FROM schedules WHERE id = ?").get(id) as ScheduleRow | undefined
-    return row ? this.scheduleFromRow(row) : null
-  }
-
-  findSchedule(idOrName: string): Schedule | null {
-    const row = this.db
-      .prepare("SELECT * FROM schedules WHERE id = ? OR name = ? COLLATE NOCASE ORDER BY created_at ASC LIMIT 1")
-      .get(idOrName, idOrName) as ScheduleRow | undefined
-    return row ? this.scheduleFromRow(row) : null
-  }
-
-  /** Enabled schedules whose next run is at or before `now`. */
-  dueSchedules(now: number): Schedule[] {
-    const rows = this.db
-      .prepare("SELECT * FROM schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC")
-      .all(now) as ScheduleRow[]
-    return rows.map((r) => this.scheduleFromRow(r))
-  }
-
-  createSchedule(input: {
-    id?: string
-    target?: ScheduleTarget
-    projectId: string | null
-    runsOn?: Runner | null
-    name: string
-    cron: string
-    timezone: string
-    prompt: string
-    enabled?: boolean
-    catchUp?: CatchUp
-    allowOverlap?: boolean
-    nextRunAt: number | null
-  }): Schedule {
-    const now = Date.now()
-    const id = input.id ?? newId("sch")
-    this.db
-      .prepare(
-        `INSERT INTO schedules (id, target, project_id, runs_on, name, cron, timezone, prompt, enabled, catch_up, allow_overlap, next_run_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        input.target ?? "project",
-        input.projectId,
-        input.runsOn ?? null,
-        input.name.trim(),
-        input.cron.trim(),
-        input.timezone,
-        input.prompt,
-        input.enabled === false ? 0 : 1,
-        input.catchUp ?? "once",
-        input.allowOverlap ? 1 : 0,
-        input.nextRunAt,
-        now,
-        now,
-      )
-    return this.getSchedule(id)!
-  }
-
-  updateSchedule(id: string, patch: SchedulePatch): Schedule {
-    const sets: string[] = []
-    const args: unknown[] = []
-    for (const [key, value] of Object.entries(patch) as [keyof SchedulePatch, unknown][]) {
-      if (value === undefined) continue
-      sets.push(`${SCHEDULE_COLUMNS[key]} = ?`)
-      args.push(typeof value === "boolean" ? (value ? 1 : 0) : value)
-    }
-    sets.push("updated_at = ?")
-    args.push(Date.now(), id)
-    const res = this.db.prepare(`UPDATE schedules SET ${sets.join(", ")} WHERE id = ?`).run(...args)
-    if (res.changes === 0) throw new NotFoundError(`Schedule ${id} not found`)
-    return this.getSchedule(id)!
-  }
-
-  /**
-   * Move a schedule's next run from `expected` to `next`, only if nobody else
-   * did first. This is what makes a run fire once even when the local timer
-   * and a QStash delivery race each other.
-   */
-  claimRun(id: string, expected: number | null, next: number | null): boolean {
-    const res = this.db
-      .prepare("UPDATE schedules SET next_run_at = ?, updated_at = ? WHERE id = ? AND next_run_at IS ?")
-      .run(next, Date.now(), id, expected)
-    return res.changes === 1
-  }
-
-  deleteSchedule(id: string) {
-    this.db.prepare("DELETE FROM schedules WHERE id = ?").run(id)
-  }
-
-  // ---------- orchestrator schedule runs ----------
-
-  private runFromRow(r: ScheduleRunRow): ScheduleRun {
-    return {
-      id: r.id,
-      scheduleId: r.schedule_id,
-      status: r.status,
-      reason: r.reason,
-      prompt: r.prompt,
-      dueAt: r.due_at,
-      chatMessageId: r.chat_message_id,
-      error: r.error,
-      createdAt: r.created_at,
-      startedAt: r.started_at,
-      finishedAt: r.finished_at,
-    }
-  }
-
-  createScheduleRun(input: { scheduleId: string; prompt: string; reason: ScheduleRun["reason"]; dueAt: number }): ScheduleRun {
-    const id = newId("run")
-    this.db
-      .prepare("INSERT INTO schedule_runs (id, schedule_id, status, reason, prompt, due_at, created_at) VALUES (?, ?, 'queued', ?, ?, ?, ?)")
-      .run(id, input.scheduleId, input.reason, input.prompt, input.dueAt, Date.now())
-    return this.getScheduleRun(id)!
-  }
-
-  getScheduleRun(id: string): ScheduleRun | null {
-    const row = this.db.prepare("SELECT * FROM schedule_runs WHERE id = ?").get(id) as ScheduleRunRow | undefined
-    return row ? this.runFromRow(row) : null
-  }
-
-  updateScheduleRun(id: string, patch: Partial<Pick<ScheduleRun, "status" | "chatMessageId" | "error" | "startedAt" | "finishedAt">>): ScheduleRun {
-    const cols = { status: "status", chatMessageId: "chat_message_id", error: "error", startedAt: "started_at", finishedAt: "finished_at" } as const
-    const sets: string[] = []
-    const args: unknown[] = []
-    for (const [k, v] of Object.entries(patch) as [keyof typeof cols, unknown][]) {
-      if (v === undefined) continue
-      sets.push(`${cols[k]} = ?`)
-      args.push(v)
-    }
-    if (sets.length) this.db.prepare(`UPDATE schedule_runs SET ${sets.join(", ")} WHERE id = ?`).run(...args, id)
-    return this.getScheduleRun(id)!
-  }
-
-  /** Runs of one schedule (or all of them), newest first. */
-  listScheduleRuns(filter: { scheduleId?: string; status?: ScheduleRunStatus[]; limit?: number } = {}): ScheduleRun[] {
-    const where: string[] = []
-    const args: unknown[] = []
-    if (filter.scheduleId) (where.push("schedule_id = ?"), args.push(filter.scheduleId))
-    if (filter.status?.length) (where.push(`status IN (${filter.status.map(() => "?").join(",")})`), args.push(...filter.status))
-    const rows = this.db
-      .prepare(`SELECT * FROM schedule_runs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
-      .all(...args, filter.limit ?? 200) as ScheduleRunRow[]
-    return rows.map((r) => this.runFromRow(r))
   }
 
   // ---------- subscription limits (server/loginLimits.ts) ----------

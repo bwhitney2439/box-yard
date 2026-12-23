@@ -75,7 +75,7 @@ function envFile(boxId: string, password: string, publicUrl: string, keepAlive: 
     "BOX_POOL_MAX", "BOX_CREATE_CONCURRENCY", "BOX_SLOTS", "BOX_MAX_RESIDENT", "BOX_IDLE_DELETE_MINUTES", "BOXYARD_WORKSPACE_RETENTION_DAYS", "BOXYARD_ARCHIVE_RETENTION_DAYS", "ORCHESTRATOR_MODEL", "WORKER_MODEL", "CAPTAIN_MODEL", "CAPTAIN_EFFORT",
     "BOXYARD_NOTES_MAX", "BOXYARD_NOTES_MAX_TOKENS",
     "BOXYARD_SELF_SNAPSHOT_HOURS", "BOXYARD_ARCHIVE", "BOXYARD_ARCHIVE_MAX_MB", "BOXYARD_ORCHESTRATOR_AUTOWAKE",
-    "BOXYARD_TIMEZONE", "QSTASH_TOKEN", "QSTASH_CURRENT_SIGNING_KEY", "QSTASH_NEXT_SIGNING_KEY",
+    "BOXYARD_TIMEZONE",
   ]
   const lines = keep.filter((k) => process.env[k]).map((k) => `${k}=${JSON.stringify(process.env[k])}`)
   lines.push(
@@ -90,7 +90,7 @@ function envFile(boxId: string, password: string, publicUrl: string, keepAlive: 
     // Without keep-alive the box would pause mid-work; the server holds it awake while busy.
     `BOXYARD_SELF_HOLD=${keepAlive ? "0" : "1"}`,
   )
-  // Schedules should fire in Cody's time zone, not the box's (UTC).
+  // Time hooks should fire in Cody's time zone, not the box's (UTC).
   if (!process.env.BOXYARD_TIMEZONE) lines.push(`BOXYARD_TIMEZONE=${Intl.DateTimeFormat().resolvedOptions().timeZone}`)
   return lines.join("\n") + "\n"
 }

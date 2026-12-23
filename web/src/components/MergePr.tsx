@@ -1,7 +1,7 @@
 // The "Merge PR" button. One click (and one confirm) sends the task's agent the standard merge message
 // (server/prompts.ts MERGE_REQUEST_PROMPT); the button then reads "Merge queued" or "Merge requested…" until
 // that turn ends or the PR is merged or closed. Shown only for an open PR (lib/mergePr.ts).
-// In the task header it's in the PR sheet (PrStatus.tsx) and the details (ⓘ); the pending states fold into the PR chip
+// In the task header it's in the details (ⓘ), beside the PR's checks (PrStatus.tsx); the pending states fold into the PR chip
 // ("PR #76 · merging…").
 import type { MouseEvent } from "react"
 import { Clock, GitMerge, Loader2 } from "lucide-react"
@@ -35,7 +35,7 @@ export function StateIcon({ state, className }: { state: MergeButtonState; class
   return <GitMerge className={className} />
 }
 
-/** Ask with the shared confirm dialog, wherever Merge PR is (the PR sheet, the details, a card). */
+/** Ask with the shared confirm dialog, wherever Merge PR is (the details, a card). */
 export async function confirmAndSend(task: MergeableTask, send: () => Promise<boolean>) {
   // The dialog's title is one truncated line, so the task's (often long) name goes in the body.
   const n = prNumber(task.prUrl)

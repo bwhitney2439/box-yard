@@ -38,7 +38,7 @@ export function startSelfSnapshots(c: Config, db: DB): (() => void) | null {
 /**
  * On a box without keep-alive (the free plan), the box pauses when idle. While
  * Box Yard has work in flight (agents running or queued, the orchestrator
- * mid-turn, schedules due soon with no QStash to wake us), hold an exec stream
+ * mid-turn, time hooks due soon), hold an exec stream
  * open on our own box so it stays up. When the work is done the stream closes
  * and the box may pause; its public URL wakes it again, and the init command
  * restarts the server, which reattaches to running agents.

@@ -1,5 +1,5 @@
 // The same responsive/resizable slot as questions, with the URL's panels beside the chat (lib/panelStack.ts): tasks,
-// Captains and schedules alike, left to right. Beside the chat each panel keeps its own width (lib/panelWidths.ts) and
+// Captains alike, left to right. Beside the chat each panel keeps its own width (lib/panelWidths.ts) and
 // every border drags: the chat's, and each open panel's left edge. Panels that don't fit scroll sideways. As a sheet
 // over the chat (a phone, a narrow window) only the last shows, and its Back closes it.
 // On a desktop what shows is the item opened and the pins (lib/columns.ts): each column (the chat, each panel) can
@@ -12,20 +12,15 @@ import { PanelStackContext, viewOf, type PanelPlace } from "../lib/panelStack"
 import { closePanel, isPinned, useColumnLayout, type Fold } from "../lib/columns"
 import { ResizeHandle, useElementWidth, useResizable } from "../lib/resize"
 import { PANEL_DEFAULT, PANEL_MAX, PANEL_MIN, STRIP_WIDTH, THREAD_CHAT_ROOM, moveChatEdge, panelLimit, panelWidthCss } from "../lib/layout"
-import { panelWidth, setChatEdge, setPanelWidth, useChatRoom, usePanelWidth, usePanelWidths } from "../lib/panelWidths"
-import { useProjects, useSchedules, useTasks, QUIET } from "../lib/queries"
+import { panelExtra, panelWidth, setChatEdge, setPanelWidth, useChatRoom, usePanelTotal, usePanelWidths } from "../lib/panelWidths"
+import { useProjects, useTasks, QUIET } from "../lib/queries"
 import { Modal } from "./Modal"
 import { LevelStrip, SubtaskBar } from "./Rails"
 import { PanelControls } from "./ColumnControls"
 import { TaskSession } from "./TaskSession"
 import { CaptainTab } from "./CaptainTab"
-import { lazyPart } from "./LazyPart"
 import { Button, cx } from "./ui"
 import { Loading } from "./Loading"
-
-// Schedules are a chunk of their own, out of the first load.
-const SchedulesView = lazyPart(() => import("./Schedules").then((m) => m.SchedulesView), { Loading: () => <Loading label="Loading schedules" /> })
-const ScheduleCard = lazyPart(() => import("./Schedules").then((m) => m.ScheduleCard), { Loading: () => <Loading label="Loading the schedule" /> })
 
 // The chat's on screen: the centre keeps the chats left last hidden beside it, composers and all (lib/keptChats.ts).
 const sourceComposer = () => [...document.querySelectorAll<HTMLTextAreaElement>('[data-testid="chat-footer"] textarea')].find((t) => t.checkVisibility?.() ?? true) ?? null
@@ -55,7 +50,6 @@ export const FOCUS_MAX = "max-w-[56rem]"
  */
 export function OverlayHost({ view, rails = false }: { view: Overlay; rails?: boolean }) {
   const projects = useProjects()
-  const schedules = useSchedules()
   const tasks = useTasks(QUIET)
   const layout = useColumnLayout()
   const refs = layout.refs.length ? layout.refs : [view.kind === "session" ? view.id : `${view.kind}.${view.id}`]
@@ -68,33 +62,26 @@ export function OverlayHost({ view, rails = false }: { view: Overlay; rails?: bo
     if (kind === "session") {
       return { ref, label: titleOf(id) ?? "Task conversation", body: FILL, content: <TaskSession key={ref} id={id} onClose={close} backLabel={behind ? `Back to ${behind}` : undefined} scrollKey={`panel:session:${id}`} /> }
     }
-    const project = kind === "captain" ? projects.data?.find((p) => p.id === id) : undefined
-    const schedule = kind === "schedule" ? schedules.data?.find((s) => s.id === id) : undefined
+    const project = projects.data?.find((p) => p.id === id)
     const label = labelOf(ref)
     const key = `${kind}:${id}`
     return {
       ref,
       label,
       // A Captain's chat draws the panel's header itself, as a task does (CaptainTab.tsx PanelCaptainHeader).
-      title: kind === "captain" && project ? undefined : label,
-      body: kind === "schedule" ? undefined : FILL,
-      content:
-        kind === "captain" ? project ? <CaptainTab key={key} project={project} scrollKey={`panel:${key}`} onClose={close} backLabel={behind ? `Back to ${behind}` : undefined} /> : <div className="p-4">
-            {projects.isLoading ? <Loading kind="chat" label="Loading the project" /> : projects.isError ? <div role="alert">Couldn't load this project. <Button onClick={() => void projects.refetch()}>Retry</Button></div> : <p>Project not found.</p>}
-          </div>
-          : id === "all" ? <SchedulesView /> : schedule ? <ScheduleCard key={key} schedule={schedule} expanded />
-            : schedules.isLoading ? <Loading label="Loading the schedule" /> : schedules.isError ? <div role="alert">Couldn't load this schedule. <Button onClick={() => void schedules.refetch()}>Retry</Button></div> : <p>Schedule not found. It may have been deleted.</p>,
+      title: project ? undefined : label,
+      body: FILL,
+      content: project ? <CaptainTab key={key} project={project} scrollKey={`panel:${key}`} onClose={close} backLabel={behind ? `Back to ${behind}` : undefined} /> : <div className="p-4">
+          {projects.isLoading ? <Loading kind="chat" label="Loading the project" /> : projects.isError ? <div role="alert">Couldn't load this project. <Button onClick={() => void projects.refetch()}>Retry</Button></div> : <p>Project not found.</p>}
+        </div>,
     }
   }
-  /** A panel's name: its task's title, "<project> Captain", or its schedule's. */
+  /** A panel's name: its task's title, or "<project> Captain". */
   function labelOf(ref: string): string {
     const { kind, id } = viewOf(ref)
     if (kind === "session") return titleOf(id) ?? "Task conversation"
-    if (kind === "captain") {
-      const name = projects.data?.find((p) => p.id === id)?.name
-      return name ? `${name} Captain` : "Project Captain"
-    }
-    return id === "all" ? "Schedules" : schedules.data?.find((s) => s.id === id)?.name ?? "Schedule"
+    const name = projects.data?.find((p) => p.id === id)?.name
+    return name ? `${name} Captain` : "Project Captain"
   }
   const panels = refs.map(panelFor)
   // A panel that opens scrolls into view: the one added, wherever the pins put it.
@@ -182,17 +169,21 @@ function ChatEdge({ strip, folds, strips, label }: { strip: HTMLDivElement | nul
   // Where the strip was before a change, to put it back after (in the layout effect below).
   const anchor = useRef<{ start: boolean; right: number } | null>(null)
   const newest = () => strip?.lastElementChild ?? null
-  const move = (first: number, chat: number) => {
+  const move = (total: number, chat: number) => {
+    // A thread beside the first panel's task keeps its width: the edge moves the task's.
+    const first = Math.max(PANEL_MIN, total - panelExtra(0))
     if (first === panelWidth(0) && chat === room) return
     const end = newest()
     if (strip && end && anchor.current === null) anchor.current = { start: strip.scrollLeft === 0, right: end.getBoundingClientRect().right }
     setChatEdge(first, chat)
   }
+  // A thread beside the first panel's task (lib/panelWidths.ts) widens what the edge moves by its own width.
+  const extra = panelExtra(0)
   const size = useResizable({
-    defaultWidth: PANEL_DEFAULT,
-    min: PANEL_MIN,
-    max: PANEL_MAX,
-    limit: section ? panelLimit(section) : undefined,
+    defaultWidth: PANEL_DEFAULT + extra,
+    min: PANEL_MIN + extra,
+    max: PANEL_MAX + extra,
+    limit: section ? Math.max(PANEL_MIN + extra, panelLimit(section)) : undefined,
     edge: "left",
     value: widths[0] ?? PANEL_DEFAULT,
     onChange: (w) => {
@@ -201,7 +192,7 @@ function ChatEdge({ strip, folds, strips, label }: { strip: HTMLDivElement | nul
       move(next.first, next.chatRoom)
     },
     // Back to the first panel's default width and the chat's least room.
-    onReset: () => move(PANEL_DEFAULT, THREAD_CHAT_ROOM),
+    onReset: () => move(PANEL_DEFAULT + panelExtra(0), THREAD_CHAT_ROOM),
     enabled: Boolean(section),
   })
   useLayoutEffect(() => {
@@ -233,18 +224,29 @@ function StackColumn({ index, panel, label, last, fold, edge, rail, children }: 
   const [column, setColumn] = useState<HTMLDivElement | null>(null)
   // The chat's section: the room beside the chat caps a drag.
   const section = useElementWidth(column?.closest("aside")?.parentElement)
-  const width = usePanelWidth(index)
+  // As drawn: with a task's thread beside it (lib/panelWidths.ts), which keeps its width while this edge moves the task's.
+  const width = usePanelTotal(index)
+  const extra = width - panelWidth(index)
   // The panel's right edge on screen before a change, to put it back after (in the layout effect below).
   const anchor = useRef<number | null>(null)
   const onChange = useCallback(
     (w: number) => {
-      if (w === panelWidth(index)) return
+      const own = Math.max(PANEL_MIN, w - panelExtra(index))
+      if (own === panelWidth(index)) return
       if (column && anchor.current === null) anchor.current = column.getBoundingClientRect().right
-      setPanelWidth(index, w)
+      setPanelWidth(index, own)
     },
     [column, index],
   )
-  const size = useResizable({ defaultWidth: PANEL_DEFAULT, min: PANEL_MIN, max: PANEL_MAX, limit: section ? panelLimit(section) : undefined, edge: "left", value: width, onChange })
+  const size = useResizable({
+    defaultWidth: PANEL_DEFAULT + extra,
+    min: PANEL_MIN + extra,
+    max: PANEL_MAX + extra,
+    limit: section ? Math.max(PANEL_MIN + extra, panelLimit(section)) : undefined,
+    edge: "left",
+    value: width,
+    onChange,
+  })
   useLayoutEffect(() => {
     const before = anchor.current
     anchor.current = null

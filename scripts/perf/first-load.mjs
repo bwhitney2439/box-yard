@@ -3,8 +3,7 @@
 // (BOXYARD_MOCK=1 BOXYARD_MOCK_HEAVY=1). Two parts, each over fresh pages with an empty cache:
 // - load: the JavaScript fetched before the Coordinator's composer is in the DOM (bytes and files), first paint, when
 //   the composer appeared (timed in the page), and long tasks until then;
-// - open: Settings (its sidebar button; on --phone, ?settings=), a project's settings (?projectSettings=) and all
-//   schedules (?schedule=all), from the change to the frame after their content is on screen. By default once the
+// - open: Settings (its sidebar button; on --phone, ?settings=) and a project's settings (?projectSettings=), from the change to the frame after their content is on screen. By default once the
 //   background warm-up has run (8 s; 4 s on desktop); --cold opens Settings the moment the composer appears.
 // Read-only: nothing is sent. Only an isolated mock server is accepted.
 // PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs CHROMIUM_PATH=/path/to/chrome \
@@ -76,7 +75,7 @@ const close = async (page) => {
   await page.waitForTimeout(300)
 }
 
-const load = [], opened = { settings: [], projectSettings: [], schedules: [] }
+const load = [], opened = { settings: [], projectSettings: [] }
 for (let i = 0; i < runs; i++) {
   const { context, page, js } = await openPage()
   const p = await page.evaluate(() => {
@@ -90,8 +89,6 @@ for (let i = 0; i < runs; i++) {
   await close(page)
   if (!cold && project) {
     opened.projectSettings.push(await open(page, { url: `/?projectSettings=${project}` }, 'Delete project'))
-    await close(page)
-    opened.schedules.push(await open(page, { url: '/?schedule=all' }, 'New schedule'))
   }
   await context.close()
 }

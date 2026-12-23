@@ -28,7 +28,7 @@ export interface SpendTask {
 }
 
 export interface SpendInput {
-  scope: "task" | "captain"
+  scope: SpendBreakdown["scope"]
   rows: SpendRow[]
   /** $/token for each session that has a dip booking (usageLedger.ts sessionRates). */
   sessionRates: Map<string, number>

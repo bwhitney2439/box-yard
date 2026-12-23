@@ -3,21 +3,15 @@ import type { DB } from "../db.js"
 import type { SecretBox } from "../identity/secretBox.js"
 import { BadRequestError } from "../store.js"
 import { Connectors, type SessionRef } from "./connectors.js"
-import { ConnectorSignIns } from "./oauth.js"
-import { builtinCommand, builtinWhyNot } from "./builtin.js"
 import { probeConnector, type ConnectorCreds } from "./probe.js"
 import { NO_SESSION_CONNECTORS, sessionConnectors, type SessionConnectors } from "./sessions.js"
 
-/** A Test connection's access token must last at least this long. */
-const TEST_TOKEN_MIN_MS = 2 * 60_000
-
 /**
- * External MCP connectors (docs/connectors.md), put together: the store, OAuth sign-in and Test. The routes and the
- * session builders use this; only creds() hands out a secret, and only to code that puts it in a connection.
+ * MCP servers (docs/connectors.md), put together: the store and Test. The routes and the session builders use this;
+ * only creds() hands out a secret, and only to code that puts it in a connection.
  */
 export class ConnectorService {
   readonly store: Connectors
-  readonly signIns: ConnectorSignIns
   private readonly redact: (text: string) => string
   private readonly testing = new Map<string, Promise<Connector>>()
 
@@ -27,29 +21,20 @@ export class ConnectorService {
     statusOnly: (projectId: string) => boolean
     projectExists: (projectId: string) => boolean
     projectName: (projectId: string) => string | null
-    port: number
-    publicUrl?: string
     /** Every secret Box Yard knows (connectors' included) out of a text. */
     redact: (text: string) => string
-    fetch?: (url: string | URL, init?: RequestInit) => Promise<Response>
-    now?: () => number
   }) {
     this.redact = d.redact
     this.store = new Connectors({ db: d.db, secrets: d.secrets, statusOnly: d.statusOnly, projectExists: d.projectExists, projectName: d.projectName })
-    this.signIns = new ConnectorSignIns({ connectors: this.store, port: d.port, publicUrl: d.publicUrl, redact: d.redact, fetch: d.fetch, now: d.now })
   }
 
   /**
-   * What a connection to this connector signs in with, refreshing an OAuth token that has less than `minValidMs`
-   * left. null when it needs a sign-in, a token or a secret env var it doesn't have (then it's left out).
+   * What a connection to this connector signs in with. null when it needs a token or a secret env var it doesn't have
+   * (then it's left out).
    */
-  async creds(c: Connector, minValidMs?: number): Promise<ConnectorCreds | null> {
+  creds(c: Connector): ConnectorCreds | null {
     const env = c.kind === "stdio" ? this.store.secretEnv(c.id) : {}
     if (c.kind === "stdio" && Object.keys(env).length !== this.store.secretEnvNames(c.id).length) return null
-    if (c.auth === "oauth") {
-      const token = await this.signIns.accessToken(c.id, minValidMs)
-      return token ? { token, env } : null
-    }
     if (c.auth === "token") {
       const token = this.store.secret(c.id, "token")
       return token ? { token, env } : null
@@ -58,36 +43,29 @@ export class ConnectorService {
   }
 
   /**
-   * The connectors a session starting now gets (docs/connectors.md › Sessions): those its scope reaches, each with an
-   * OAuth access token that has 45 minutes left (refreshed first when it hasn't). One that can't sign in is left out,
-   * and says why in `skipped`. The servers name their secrets as ${VAR}; `env` holds the values, for the session's
-   * process env only.
+   * The connectors a session starting now gets (docs/connectors.md › Sessions): those its scope reaches. One without its
+   * token or secret env vars is left out, and says why in `skipped`. The servers name their secrets as ${VAR}; `env`
+   * holds the values, for the session's process env only.
    */
   async session(ref: SessionRef): Promise<SessionConnectors> {
     const reach = this.store.forSession(ref)
     if (!reach.length) return NO_SESSION_CONNECTORS
-    const entries = await Promise.all(
-      reach.map(async (c) => {
-        // A server Box Yard ships (the Gmail preset's) runs with Box Yard's Node, on this computer only.
-        const elsewhere = builtinWhyNot(c, ref.kind === "agent" ? ref.runner : null)
-        if (elsewhere) return { c, creds: null, why: elsewhere }
-        const command = builtinCommand(c) ?? undefined
-        try {
-          const creds = await this.creds(c)
-          return { c, creds, why: creds ? undefined : this.whyNot(c), command }
-        } catch (err) {
-          return { c, creds: null, why: `its sign-in couldn't be read: ${this.redact(err instanceof Error ? err.message : String(err)).slice(0, 200)}` }
-        }
-      }),
-    )
+    const entries = reach.map((c) => {
+      try {
+        const creds = this.creds(c)
+        return { c, creds, why: creds ? undefined : this.whyNot(c) }
+      } catch (err) {
+        return { c, creds: null, why: `its secrets couldn't be read: ${this.redact(err instanceof Error ? err.message : String(err)).slice(0, 200)}` }
+      }
+    })
     return sessionConnectors(entries)
   }
 
-  /** Why creds() gave nothing: what Cody does in Settings › Connectors. */
+  /** Why creds() gave nothing: what Cody does in Settings › MCP servers. */
   private whyNot(c: Connector): string {
     const env = c.kind === "stdio" ? this.store.secretEnvNames(c.id) : []
     if (env.length && Object.keys(this.store.secretEnv(c.id)).length !== env.length) return "a secret env var can't be read with this server's secret key"
-    return c.auth === "oauth" ? "it isn't signed in" : "it has no token"
+    return "it has no token"
   }
 
   /** Settings' Test: connect and list its tools, and set its status from the answer. One test per connector at a time. */
@@ -101,32 +79,25 @@ export class ConnectorService {
 
   private async runTest(id: string): Promise<Connector> {
     const c = this.store.require(id)
-    const creds = await this.creds(c, TEST_TOKEN_MIN_MS)
+    const creds = this.creds(c)
     if (!creds) {
       const missing = this.store.secretEnvNames(c.id).length && c.kind === "stdio" && Object.keys(this.store.secretEnv(c.id)).length !== this.store.secretEnvNames(c.id).length
-      const why = missing ? "A secret env var can't be read with this server's secret key: save it again." : c.auth === "oauth" ? "Not signed in: press Sign in." : "No token saved yet."
+      const why = missing ? "A secret env var can't be read with this server's secret key: save it again." : "No token saved yet."
       this.store.setTest(id, { at: Date.now(), ok: false, tools: [], error: why })
       this.store.setStatus(id, missing ? "error" : "needs_auth", why)
       return this.store.require(id)
     }
     const latest = this.store.require(id)
-    const { test, unauthorized } = await probeConnector(latest, creds, { redact: this.redact, command: builtinCommand(latest) ?? undefined })
+    const { test, unauthorized } = await probeConnector(latest, creds, { redact: this.redact })
     this.store.setTest(id, test)
     if (test.ok) this.store.setStatus(id, "connected", null)
-    else if (unauthorized && (c.auth === "oauth" || c.auth === "token")) this.store.setStatus(id, "needs_auth", `The server turned the ${c.auth === "oauth" ? "sign-in" : "token"} down: ${test.error}`)
+    else if (unauthorized && c.auth === "token") this.store.setStatus(id, "needs_auth", `The server turned the token down: ${test.error}`)
     else this.store.setStatus(id, "error", test.error)
     return this.store.require(id)
   }
 
-  /** The callback's (or a pasted address's) parameters → a signed-in connector, tested in the background. */
-  async finishSignIn(params: URLSearchParams): Promise<Connector> {
-    const c = await this.signIns.finish(params)
-    void this.test(c.id).catch(() => {})
-    return c
-  }
-
-  /** Save the token, client secret or a secret env var Cody typed in Settings. */
-  saveSecret(id: string, which: "token" | "client_secret" | { env: string }, value: unknown): Connector {
+  /** Save the token or a secret env var Cody typed in Settings. */
+  saveSecret(id: string, which: "token" | { env: string }, value: unknown): Connector {
     const name = typeof which === "string" ? which : `env:${which.env}`
     if (typeof which !== "string" && !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(which.env)) throw new BadRequestError("An env var name is letters, digits and _ (not starting with a digit).")
     this.store.saveSecret(id, name, value)

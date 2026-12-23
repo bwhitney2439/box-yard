@@ -2,6 +2,7 @@
 // sees whether each one is set and where it comes from, never a value.
 import type { SettingSource } from "./types.js"
 import type { DefaultProvider, Runner, SetupRunner } from "./runner.js"
+import type { PluginState } from "./plugins.js"
 
 export const CREDENTIAL_KEYS = ["upstashBoxApiKey", "claudeOauthToken", "anthropicApiKey", "codexAuthJson", "codexApiKey", "cursorApiKey", "opencodeAuthJson", "githubToken", "runpodApiKey", "vastApiKey", "daytonaApiKey"] as const
 export type CredentialKey = (typeof CREDENTIAL_KEYS)[number]
@@ -72,6 +73,8 @@ export interface SetupStatus {
     /** What this install started with: "local" (this computer) on a fresh install unless BOXYARD_DEFAULT_RUNNER says otherwise; null on older installs. */
     installDefault?: SetupRunner | null
   }
+  /** The harnesses and runners the owner added (shared/plugins.ts). Nothing else is shown or runs. */
+  plugins: PluginState
   /** Projects can pick "Upstash box": an Upstash key is set (or boxes are local folders: mock, BOX_PROVIDER=local). */
   upstash: { available: boolean }
   /** What this computer has for local agents. Null until "This computer" is chosen. */

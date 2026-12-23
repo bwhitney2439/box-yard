@@ -6,7 +6,7 @@
 //   to top, Move to bottom, and Back to automatic order for tasks someone placed;
 // - Alt+↑/↓ move the focused row one place, with Shift to the top or bottom.
 //
-// A task's row (a sub-task's, one in Waiting on you) can also go into a chat as context (lib/taskReference.ts): dragged
+// A task's row (including a sub-task's) can also go into a chat as context (lib/taskReference.ts): dragged
 // out of the list onto a message box, which says it will take it, or with "Add to …" in the same menu, one line per box
 // on screen. A drop in the list still rearranges it.
 //

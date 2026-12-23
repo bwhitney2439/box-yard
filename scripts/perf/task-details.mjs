@@ -21,7 +21,7 @@ const task = {
   boxId: 'pure-lobster-27426', runsOn: 'box', previews: [], prUrl: null, prState: null,
   model: 'claude-opus-5-5', effort: 'high', turnCount: 8, pendingCount: 0,
   routingRule: 'phone-first-ux', routingReason: 'Use the project’s agent for interface work. Check narrow panels, long branch names and touch targets.',
-  createdAt: now - 3_600_000, updatedAt: now - 120_000, scheduleId: 'sch_details-demo',
+  createdAt: now - 3_600_000, updatedAt: now - 120_000,
   pushState: { status: 'pushed', at: now - 180_000, branch: '382-task-info-modal-wider-and-easier-to-scan', head: 'abc1234', wip: null, reason: null },
   placement: { now: { kind: 'box', boxId: 'pure-lobster-27426', provider: 'upstash', size: 'small', how: 'new' }, last: null, runner: 'box', chosenBy: 'task', projectRunner: 'box' },
 }
@@ -47,7 +47,7 @@ try {
       if (path === '/api/stream' || path === '/api/boot') return r.abort()
       const json = {
         '/api/agent-settings': settings, '/api/projects': [project], '/api/tasks': [t], '/api/identities': [identity],
-        '/api/chat': [], '/api/artifacts': [], '/api/schedules': [{ id: t.scheduleId, projectId: project.id, name: 'Daily interface review' }],
+        '/api/chat': [], '/api/artifacts': [],
         [`/api/projects/${project.id}`]: project, [`/api/tasks/${t.id}`]: t,
         [`/api/tasks/${t.id}/messages`]: [], [`/api/tasks/${t.id}/queue`]: [],
       }[path]

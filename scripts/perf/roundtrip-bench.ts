@@ -155,7 +155,7 @@ for (let i = 0; i <= rounds; i++) {
 }
 
 // buildMcpServer runs on every /mcp request: the handshake makes ~3 and each tool call 1.
-const deps = { store: yard.store, tasks: yard.tasks, hub: yard.hub, artifacts: null as never, publicUrl: () => "", scheduler: yard.scheduler, captains: yard.captains, settings: yard.settings, uploads: null as never }
+const deps = { store: yard.store, tasks: yard.tasks, hub: yard.hub, artifacts: null as never, publicUrl: () => "", captains: yard.captains, settings: yard.settings, uploads: null as never }
 const build: number[] = []
 const list: number[] = []
 for (let i = 0; i < 60; i++) {

@@ -1,10 +1,12 @@
-// The $ in a task's (or subtask's) header and a Captain's: what it has spent on its agent's model calls, opened in a
-// sheet. Its own total and tokens, then by model and harness, then run by run, newest first; a task's subtasks apart from
-// its own spend, and the two together. From GET /api/tasks/:id/usage or /api/projects/:id/captain/usage
-// (shared/spendBreakdown.ts), fetched when it opens, never with the page. Every figure is text: no bars, no hover-only
+// "Cost breakdown" in a task's (or subtask's) ⓘ sheet and a Captain's or a side thread's ⋯ menu (not worth a header
+// button of its own), and behind the running cost on the task's, Captain's, Coordinator's and threads' composers
+// (SessionCost.tsx): what it has spent on its agent's model calls, opened in a sheet. Its own total and tokens, then by
+// model and harness, then run by run, newest first; a task's subtasks apart from its own spend, and the two together.
+// From GET /api/tasks/:id/usage, /api/projects/:id/captain/usage, /api/orchestrator/usage or /api/threads/:id/usage
+// (shared/spendBreakdown.ts), fetched with its chat's composer
+// (useSpend), never with the page. Every figure is text: no bars, no hover-only
 // detail (tooltips only repeat exact token counts).
-import { useState, type ReactNode } from "react"
-import { CircleDollarSign } from "lucide-react"
+import { type ReactNode } from "react"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { api } from "../lib/api"
 import { money, pct } from "../lib/usage"
@@ -20,45 +22,48 @@ import { addSpend, emptySpend, spendTokens, type SpendBreakdown, type SpendModel
 
 export type SpendScope =
   /** `version` changes when the task's spend does (its claudeCostUsd), so an open breakdown follows a running turn. */
-  | { kind: "task"; id: string; title: string; version?: string }
+  | { kind: "task"; id: string; title: string; version?: string; /** Its row's spend (Task.claudeCostUsd), shown until the breakdown loads. */ costUsd?: number }
   | { kind: "captain"; projectId: string; name: string; version?: string }
-
-/** Drawn like the task header's ⓘ: 32px with a mouse, 44px to a finger. */
-const SPEND_BUTTON =
-  "grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:ring-2 focus-visible:ring-yard-500 focus-visible:outline-none aria-expanded:text-zinc-100 pointer-coarse:h-11 pointer-coarse:w-11"
-
-export function SpendButton({ scope, className }: { scope: SpendScope; className?: string }) {
-  const [open, setOpen] = useState(false)
-  const name = scope.kind === "task" ? "this task's" : "the Captain's"
-  return (
-    <>
-      <button
-        type="button"
-        data-testid="spend-button"
-        aria-label="Cost breakdown"
-        title={`Cost breakdown: ${name} tokens and spend by model`}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className={cx(SPEND_BUTTON, className)}
-      >
-        <CircleDollarSign className="h-[18px] w-[18px]" aria-hidden />
-      </button>
-      {open && <SpendSheet scope={scope} onClose={() => setOpen(false)} />}
-    </>
-  )
-}
+  | { kind: "coordinator"; version?: string }
+  /** A side thread's own runs (they're its chat's spend too: the Captain's or the Coordinator's). */
+  | { kind: "thread"; id: string; title: string; version?: string }
 
 export const spendUrl = (scope: SpendScope) =>
-  scope.kind === "task" ? `/api/tasks/${encodeURIComponent(scope.id)}/usage` : `/api/projects/${encodeURIComponent(scope.projectId)}/captain/usage`
+  scope.kind === "task"
+    ? `/api/tasks/${encodeURIComponent(scope.id)}/usage`
+    : scope.kind === "captain"
+      ? `/api/projects/${encodeURIComponent(scope.projectId)}/captain/usage`
+      : scope.kind === "thread"
+        ? `/api/threads/${encodeURIComponent(scope.id)}/usage`
+        : "/api/orchestrator/usage"
 
-function SpendSheet({ scope, onClose }: { scope: SpendScope; onClose: () => void }) {
-  const url = spendUrl(scope)
-  const q = useQuery({ queryKey: ["spend", url, scope.version ?? null], queryFn: () => api<SpendBreakdown>(url), placeholderData: keepPreviousData })
+/**
+ * The scope's breakdown, refetched when its `version` changes; the previous one stays meanwhile, so a running cost
+ * doesn't blank while it refreshes. The composer's running cost and the sheet share it: the sheet opens on its numbers.
+ */
+export function useSpend(scope: SpendScope | null) {
+  const url = scope ? spendUrl(scope) : ""
+  return useQuery({ queryKey: ["spend", url, scope?.version ?? null], queryFn: () => api<SpendBreakdown>(url), placeholderData: keepPreviousData, enabled: scope !== null })
+}
+
+const scopeName = (scope: SpendScope) =>
+  scope.kind === "task" || scope.kind === "thread" ? scope.title : scope.kind === "captain" ? `${scope.name} Captain` : "The Coordinator"
+
+/** Who a breakdown is for, as its total's label and its empty state say it. */
+const OWN_LABEL: Record<SpendBreakdown["scope"], [label: string, empty: string]> = {
+  task: ["This task", "this task"],
+  captain: ["This Captain", "this Captain"],
+  coordinator: ["The Coordinator", "the Coordinator"],
+  thread: ["This thread", "this thread"],
+}
+
+/** Opened from a menu row (which closes its menu first: focus goes back to the menu's trigger) or a composer's running cost. */
+export function SpendSheet({ scope, onClose }: { scope: SpendScope; onClose: () => void }) {
+  const q = useSpend(scope)
   return (
     <Modal
       title="Cost breakdown"
-      description={<span className="line-clamp-2 wrap-anywhere">{scope.kind === "task" ? scope.title : `${scope.name} Captain`}</span>}
+      description={<span className="line-clamp-2 wrap-anywhere">{scopeName(scope)}</span>}
       size="lg"
       placement="sheet"
       onClose={onClose}
@@ -95,7 +100,7 @@ export function SpendDetail({ data, onLeave }: { data: SpendBreakdown; onLeave?:
             <Stat label="Together" totals={addSpend(addSpend(emptySpend(), data.total), sub.total)} strong className="col-span-2 @min-[30rem]/spend:col-span-1" />
           </div>
         ) : (
-          <Stat label={data.scope === "task" ? "This task" : "This Captain"} totals={data.total} strong />
+          <Stat label={OWN_LABEL[data.scope][0]} totals={data.total} strong />
         )}
         <TokenCells totals={data.total} label={sub ? "This task's tokens" : "Tokens"} />
         <Notes data={data} />
@@ -146,6 +151,7 @@ export function SpendDetail({ data, onLeave }: { data: SpendBreakdown; onLeave?:
       <p className="text-[11px] leading-relaxed text-zinc-500">
         Each run is priced by the agent CLI that ran it, for the model that run used (later model changes don't reprice it).
         {unknownOn.length > 0 && ` ${unknownOn.join(" and ")} reported tokens without a cost, so those runs show "cost unknown" and add $0 to the totals.`}
+        {data.scope === "thread" && " A thread's runs are its chat's spend too (the Captain's or the Coordinator's), counted there once, not on top of it."}
       </p>
     </div>
   )
@@ -271,7 +277,7 @@ function ModelList({ rows, total }: { rows: SpendModel[]; total: number }) {
   )
 }
 
-const KIND_LABEL: Record<string, string> = { compact: "Compaction", context: "Context check", thread: "Side thread" }
+const KIND_LABEL: Record<string, string> = { compact: "Compaction", context: "Context check", thread: "Thread" }
 const runLabel = (r: SpendRun) => KIND_LABEL[r.kind] ?? (r.turn !== null ? `Turn ${r.turn}` : "Turn")
 const harnessLabel = (h: AgentCli) => AGENT_CLI_LABEL[h] ?? h
 
@@ -305,5 +311,5 @@ function RunRow({ run }: { run: SpendRun }) {
 }
 
 function Empty({ scope }: { scope: SpendBreakdown["scope"] }) {
-  return <p className="py-2 text-zinc-500">{scope === "task" ? "No usage recorded for this task yet." : "No usage recorded for this Captain yet."}</p>
+  return <p className="py-2 text-zinc-500">No usage recorded for {OWN_LABEL[scope][1]} yet.</p>
 }

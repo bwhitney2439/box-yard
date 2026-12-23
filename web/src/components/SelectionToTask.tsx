@@ -115,13 +115,16 @@ export function SelectionToTask({
   /**
    * The side panel on a thread about the passage, the caret in its box. In the press's own commit (flushSync), so the
    * box takes the focus before the handler returns, which is what brings up a phone's keyboard.
+   * The highlight goes first: in WebKit (Safari, and every browser on an iPhone) the page's selection is also the
+   * caret of the focused box, so clearing it after the box took the focus left the box with no caret, and what Cody
+   * typed went nowhere.
    */
   const askAbout = () => {
     const sel = selection
     if (!ask || !sel || !askAnchor) return
+    window.getSelection()?.removeAllRanges()
     flushSync(() => openAsk(ask.slot ?? ask.chat, { anchorId: askAnchor, quote: sel.text.slice(0, MAX_ASK_QUOTE), parentId: ask.parentId }))
     setSelection(null)
-    window.getSelection()?.removeAllRanges()
   }
 
   const createTask = (e: MouseEvent<HTMLButtonElement>) => {
@@ -152,7 +155,7 @@ export function SelectionToTask({
   }
 
   const actions = [
-    ...(askAnchor ? [{ key: "ask", icon: MessageCircleQuestion, label: "Ask", title: "Ask about the selected text in a side thread", run: askAbout, popup: undefined }] : []),
+    ...(askAnchor ? [{ key: "ask", icon: MessageCircleQuestion, label: "Ask", title: "Ask about the selected text in a thread", run: askAbout, popup: undefined }] : []),
     ...(source ? [{ key: "task", icon: ListPlus, label: "Create task", title: `Create a task from the selected text: ${selectionTarget(source)} gets it`, run: createTask, popup: "dialog" as const }] : []),
   ]
 

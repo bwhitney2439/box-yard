@@ -62,14 +62,19 @@ export function useGithubReferences({ projectId, draftKey, value, setValue, inpu
     if (!mention || scope !== dismissed) setDismissed(null)
   }, [scope, dismissed, Boolean(mention)])
   const caretRef = useRef(0)
-  const onCaret = useCallback(() => {
+  /** `inputType` is the change's (InputEvent.inputType): pasted or dropped text never opens the list, so Enter still sends it. */
+  const onCaret = useCallback((inputType?: string) => {
     const el = input.current
     const next = el && el.selectionStart === el.selectionEnd ? el.selectionStart : -1
+    if (el && next >= 0 && (inputType === "insertFromPaste" || inputType === "insertFromDrop")) {
+      const pasted = githubMentionAt(el.value, next)
+      if (pasted) setDismissed(JSON.stringify([draftKey, projectId, pasted.start]))
+    }
     if (next !== caretRef.current) {
       caretRef.current = next
       setCaret(next)
     }
-  }, [input])
+  }, [input, draftKey, projectId])
   const pick = (ref: GithubReference) => {
     const el = input.current
     const current = el ? githubMentionAt(el.value, el.selectionStart) : null
@@ -81,9 +86,14 @@ export function useGithubReferences({ projectId, draftKey, value, setValue, inpu
     el.setSelectionRange(next.caret, next.caret)
     onCaret()
   }
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => open && pickerKeyDown(e, {
-    options: items, active, setActive, disabled: () => loading, pick, escape: () => setDismissed(scope),
-  })
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!open) return false
+    // Only a shown, highlighted suggestion takes Enter (and ↑/↓): while loading or with no match, "#9999" is plain text
+    // and Enter sends it, Up/Down still move the caret.
+    const choosable = !loading && Boolean(items[active])
+    if (!choosable && ((e.key === "Enter" && !e.shiftKey) || e.key === "ArrowDown" || e.key === "ArrowUp")) return false
+    return pickerKeyDown(e, { options: items, active, setActive, disabled: () => loading, pick, escape: () => setDismissed(scope) })
+  }
   return {
     open, id, items, active, setActive, loading, problem, repo: data?.repo, pick,
     retryable: Boolean(projectId && (query.error || data?.repo)),

@@ -6,8 +6,9 @@ import { hookTemplate, hookTemplates } from "./hookTemplates.js"
 import { BadRequestError, ConflictError, NotFoundError } from "./store.js"
 import { prNumber } from "./prs.js"
 import { preview } from "./replies.js"
-import { isQuietRun } from "../shared/quiet.js"
 import { withOwner } from "../shared/owner.js"
+import { describeCron, nextRun } from "../shared/cron.js"
+import { errorMessage } from "./util/retry.js"
 import {
   ACTION_INFO,
   TRIGGER_INFO,
@@ -27,7 +28,7 @@ import {
   type HookVars,
   type TaskSource,
 } from "../shared/hooks.js"
-import type { Project, Task } from "../shared/types.js"
+import type { Project, Task, TaskStatus } from "../shared/types.js"
 
 /**
  * The hook engine. It listens on the task event bus (TaskManager.subscribe, the same events that become
@@ -43,6 +44,11 @@ import type { Project, Task } from "../shared/types.js"
  *   `taskCap.max` times per task per window.
  * - Rate limit: at most `rateLimit.max` fires across the yard per window.
  * A guarded fire is logged as skipped (once per key and reason) and noted on the task's transcript.
+ *
+ * Time hooks (trigger "time") aren't task events: a timer (tick) fires each one when its cron comes round, through
+ * fireTime. Only the yard-wide rate limit applies to them (there's no task to cap or loop on). Each due time is
+ * claimed by compare-and-set on next_run_at, so it fires once; after downtime a hook catches up once, not once per
+ * missed time; and a create_task time hook skips a time while the task it created last is still going.
  *
  * Every fire goes through the normal paths (TaskManager.sendInput/createTask, CaptainManager.send, the
  * Coordinator's queue), so box slots and Upstash limits apply as usual. Each one shows on the task's
@@ -75,8 +81,18 @@ export interface HookEngineDeps {
    * {summary}, and the notices the Coordinator reads carry no prompt.
    */
   statusOnly?: (projectId: string) => boolean
+  /** The time zone a time hook gets when none is given (BOXYARD_TIMEZONE). */
+  defaultTimezone?: () => string
+  /** How often the timer looks for due time hooks; 0 runs no timer (tests call tick). */
+  tickMs?: number
   now?: () => number
 }
+
+/** A task still going: a time hook's next time is skipped while the task it created last is one of these. */
+const ACTIVE: TaskStatus[] = ["queued", "starting", "working", "waiting"]
+
+/** How late a due time can fire and still count as on time, not a catch-up after downtime. */
+const GRACE_MS = 2 * 60_000
 
 /** {summary} in a message_coordinator prompt, for a status-only project. */
 export const SUMMARY_WITHHELD = "(status only: ask the project's Captain)"
@@ -87,14 +103,14 @@ export interface HookMeta {
   hookId: string
   hookName: string
   trigger: Hook["trigger"]
-  taskId: string
+  /** The task whose event fired it; a time hook has none (the task it created, for create_task). */
+  taskId?: string
   [key: string]: unknown
 }
 
 /** A task's own source column, as the hook filters name it. */
-export function taskSource(row: Pick<TaskRow, "source" | "schedule_id">): TaskSource | null {
+export function taskSource(row: Pick<TaskRow, "source">): TaskSource | null {
   const s = row.source
-  if (row.schedule_id || s === "schedule") return "schedule"
   if (!s) return null
   if (s === "cody") return "cody"
   if (s === "orchestrator") return "coordinator"
@@ -135,6 +151,8 @@ export function hookLabel(hook: Pick<Hook, "name" | "trigger" | "createdBy">, ow
 export class HookEngine {
   readonly tuning: HookTuning = structuredClone(DEFAULT_HOOK_TUNING)
   private unsubscribe: (() => void) | null = null
+  private timer: NodeJS.Timeout | null = null
+  private ticking = false
   private readonly now: () => number
 
   constructor(private readonly deps: HookEngineDeps) {
@@ -143,11 +161,19 @@ export class HookEngine {
 
   start() {
     this.unsubscribe ??= this.deps.tasks.subscribe((event) => void this.handle(event))
+    const tickMs = this.deps.tickMs ?? 30_000
+    if (tickMs > 0 && !this.timer) {
+      this.tick()
+      this.timer = setInterval(() => this.tick(), tickMs)
+      this.timer.unref?.()
+    }
   }
 
   stop() {
     this.unsubscribe?.()
     this.unsubscribe = null
+    if (this.timer) clearInterval(this.timer)
+    this.timer = null
   }
 
   // ---------------------------------------------------------------- management (REST and MCP)
@@ -172,7 +198,7 @@ export class HookEngine {
 
   create(input: HookInput): Hook {
     this.checkScope(input.projectId, input.filters?.projectId)
-    const hook = this.deps.hooks.create(input)
+    const hook = this.deps.hooks.create(input.trigger === "time" ? { ...input, timezone: input.timezone?.trim() || this.defaultTimezone() } : input)
     this.deps.hub.broadcast({ type: "hook", hook })
     return hook
   }
@@ -180,7 +206,9 @@ export class HookEngine {
   update(id: string, patch: HookPatch): Hook {
     const before = this.get(id)
     if (patch.filters) this.checkScope(before.projectId, patch.filters.projectId)
-    const hook = this.deps.hooks.update(id, patch)
+    // A hook that becomes a time hook gets the server's time zone unless one is given.
+    const zone = (patch.trigger ?? before.trigger) === "time" && !(patch.timezone?.trim() || before.timezone) ? { timezone: this.defaultTimezone() } : {}
+    const hook = this.deps.hooks.update(id, { ...patch, ...zone })
     this.deps.hub.broadcast({ type: "hook", hook })
     return hook
   }
@@ -233,6 +261,20 @@ export class HookEngine {
     })
   }
 
+  /** Whether a time hook created this task (the quiet no-op rule, shared/quiet.ts). */
+  createdByTimeHook(taskId: string): boolean {
+    return this.deps.hooks.createdByTimeHook(taskId)
+  }
+
+  /** Whether an enabled time hook fires at or before `at`, so a pausing box stays up for it (server/backup.ts). */
+  timeHookDueBy(at: number): boolean {
+    return this.deps.hooks.timeHookDueBy(at)
+  }
+
+  private defaultTimezone(): string {
+    return this.deps.defaultTimezone?.() || "UTC"
+  }
+
   /** Project hooks belong to an existing project; a project filter only makes sense on a global hook. */
   private checkScope(projectId: string | null, filterProject: string | null | undefined) {
     if (projectId && !this.deps.store.getProject(projectId)) throw new NotFoundError(`Project ${projectId} not found`)
@@ -261,7 +303,6 @@ export class HookEngine {
       prUrl: row.pr_url,
       prState: row.pr_state,
       prLabels: prLabels(row),
-      quiet: isQuietRun(task),
       agentWake: Boolean(event.agentWake),
     }
     const key = fireKey(event, row)
@@ -348,6 +389,15 @@ export class HookEngine {
     try {
       let result: string
       let target: string | null = null
+      if (hook.action === "send_to_task" && row.status === "done") {
+        // Done (marked done, or its PR merged): a hook doesn't reopen it, by a prompt or a merge request; only Cody,
+        // its Captain or the Coordinator do.
+        const why = "the task is done, and a hook doesn't reopen a done task."
+        run = hooks.updateRun(run.id, { status: "skipped", result: `Skipped: ${why}` })
+        this.transcript(task.id, `Hook "${hook.name}" (${TRIGGER_INFO[hook.trigger].label}) didn't send its prompt: ${why}`, hook, run)
+        hub.broadcast({ type: "hook.run", run })
+        return run
+      }
       if (hook.action === "send_to_task" && hook.template === "pr_merge") {
         // The merge template takes the Merge PR button's path: its pending guard, merge_requested event and 🚢 notices.
         const by = { source: `hook:${hook.id}` as const, who: `hook "${hook.name}"`, prompt, hook: { prefix, meta } }
@@ -397,6 +447,132 @@ export class HookEngine {
     return run
   }
 
+  // ---------------------------------------------------------------- time hooks
+
+  /** Fire every time hook that's due. Safe to call any time; the timer calls it. Returns the runs it logged. */
+  tick(): HookRun[] {
+    if (this.ticking) return []
+    this.ticking = true
+    const runs: HookRun[] = []
+    try {
+      const { hooks } = this.deps
+      const now = this.now()
+      // An enabled time hook with no next run (its cron stopped coming round, say) is planned again.
+      for (const h of hooks.unplannedTimeHooks()) hooks.claimTimeRun(h.id, null, this.nextTime(h, now))
+      for (const hook of hooks.dueTimeHooks(now)) {
+        const dueAt = hook.nextRunAt!
+        // Planned from now, not from the due time: after downtime the missed times collapse into one catch-up fire.
+        if (!hooks.claimTimeRun(hook.id, dueAt, this.nextTime(hook, Math.max(now, dueAt)))) continue
+        try {
+          runs.push(this.fireTime(hook, dueAt, now - dueAt > GRACE_MS))
+        } catch (err) {
+          console.error(`[hooks] time hook ${hook.id} failed: ${errorMessage(err)}`)
+        }
+      }
+    } finally {
+      this.ticking = false
+    }
+    return runs
+  }
+
+  private nextTime(hook: Hook, after: number): number | null {
+    try {
+      return nextRun(hook.cron ?? "", after, hook.timezone ?? "UTC")
+    } catch {
+      return null
+    }
+  }
+
+  /** One due time of a time hook: the yard rate limit and the no-overlap rule, then its action. */
+  private fireTime(hook: Hook, dueAt: number, late: boolean): HookRun {
+    const { store, hooks, tasks, hub } = this.deps
+    const tz = hook.timezone ?? "UTC"
+    const projectId = hook.projectId ?? hook.filters.projectId ?? null
+    const project = projectId ? store.getProject(projectId) : null
+    const prompt = renderHookTemplate(hook.prompt, { project: project?.name ?? "" })
+    const when = `${describeCron(hook.cron ?? "").toLowerCase()}, ${tz}`
+    const base = {
+      hookId: hook.id,
+      hookName: hook.name,
+      hookProjectId: hook.projectId,
+      projectId,
+      taskId: null,
+      taskTitle: null,
+      event: "time" as const,
+      fireKey: `time:${dueAt}`,
+      headSha: null,
+      action: hook.action,
+      prompt,
+      targetTaskId: null as string | null,
+    }
+    const logged = (run: HookRun) => (hub.broadcast({ type: "hook.run", run }), run)
+    const rate = this.tuning.rateLimit
+    if (hooks.firesSince(this.now() - rate.windowMs) >= rate.max) {
+      const result = `Skipped the ${fmtTime(dueAt, tz)} run by the rate limit: hooks fired ${rate.max} times across the yard in ${windowLabel(rate.windowMs)}.`
+      return logged(hooks.addRun({ ...base, status: "skipped", guard: "rate_limit", result }))
+    }
+    if (hook.action === "create_task") {
+      const last = hooks.lastCreatedTask(hook.id)
+      const lastTask = last ? store.getTask(last) : null
+      if (lastTask && ACTIVE.includes(lastTask.status)) {
+        return logged(hooks.addRun({ ...base, status: "skipped", result: `Skipped the ${fmtTime(dueAt, tz)} run: the task it started last time, ${lastTask.id}, is still going.` }))
+      }
+    }
+    let run = hooks.addRun({ ...base, status: "fired", result: "Firing…" })
+    const meta: HookMeta = { source: "hook", hookId: hook.id, hookName: hook.name, trigger: hook.trigger, hookRunId: run.id }
+    const catchUp = late ? ` Box Yard was off at the planned time (${fmtTime(dueAt, tz)}), so this one run catches up.` : ""
+    // Like an event hook's message: the Captain and the Coordinator label it with the hook's name (meta).
+    const message = late ? `${prompt}\n\n(${catchUp.trim()})` : prompt
+    try {
+      let result: string
+      let target: string | null = null
+      if (!projectId && hook.action !== "message_coordinator") throw new Error("a global time hook needs a project filter to message a Captain or create a task")
+      if (projectId && !project) throw new Error(`project ${projectId} is gone`)
+      if (hook.action === "message_coordinator") {
+        this.deps.messageCoordinator(message, meta)
+        result = "Sent to the Coordinator."
+      } else if (hook.action === "message_captain") {
+        this.deps.messageCaptain(projectId!, message, meta)
+        result = `Sent to the ${project!.name} Captain.`
+        this.timeNotice(hook, `messaged the ${project!.name} Captain${this.statusOnlyProject(projectId!) ? "" : `: ${preview(prompt, 240, "see the Captain tab")}`}`, meta)
+      } else if (hook.action === "create_task") {
+        const owned = (text: string) => withOwner(text, this.deps.ownerName?.())
+        const lines = [
+          prompt,
+          "",
+          "---",
+          `Box Yard's time hook "${hook.name}" (${when}) started this task for ${fmtTime(dueAt, tz)}.${catchUp}`,
+          "Do this run's work, then call finish with a short summary.",
+          owned(
+            'If it found nothing to do and changed nothing (no commits, pull request, artifact, preview or question for Cody), call finish with outcome "noop" and a one-line summary, e.g. "No open PRs, nothing to merge". ' +
+              "Box Yard then files it as a quiet run and doesn't notify anyone. Don't use noop if anything failed or needs Cody.",
+          ),
+        ]
+        const title = `${renderHookTemplate(hook.taskTitle ?? hook.name, { project: project!.name }).trim() || hook.name} · ${fmtTime(dueAt, tz, true)}`.slice(0, 120)
+        const created = tasks.createTask({ projectId: projectId!, title, prompt: lines.join("\n"), source: `hook:${hook.id}` })
+        target = created.id
+        result = `Started task "${created.title}" (${created.id}).`
+        // The new task's id routes the notice to its Captain too; a quiet run drops it (Store.dropTaskNotices).
+        this.timeNotice(hook, `started a new task [${created.title}](/tasks/${created.id})`, { ...meta, taskId: created.id })
+      } else {
+        throw new Error(`a time hook can't ${ACTION_INFO[hook.action].label.toLowerCase()}`)
+      }
+      run = hooks.updateRun(run.id, { result, targetTaskId: target })
+    } catch (err) {
+      run = hooks.updateRun(run.id, { status: "failed", result: `Failed: ${errorMessage(err)}` })
+    }
+    return logged(run)
+  }
+
+  private statusOnlyProject(projectId: string): boolean {
+    return this.deps.statusOnly?.(projectId) ?? false
+  }
+
+  /** "[Box Yard updates]" for the Coordinator (and the Captain, when it's about a task); it wakes neither. */
+  private timeNotice(hook: Hook, what: string, meta: HookMeta) {
+    this.deps.tasks.notice(`🪝 **${hook.name}** time hook (${describeCron(hook.cron ?? "").toLowerCase()}) ${what}`, { ...meta, kind: "hook" }, { coordinator: true, wake: false })
+  }
+
   private transcript(taskId: string, content: string, hook: Hook, run: HookRun) {
     if (!this.deps.store.getTaskRow(taskId)) return
     const msg = this.deps.store.addTaskMessage(taskId, "event", content, { kind: "hook", hookId: hook.id, hookName: hook.name, hookRunId: run.id, status: run.status })
@@ -416,6 +592,19 @@ export class HookEngine {
   private notice(hook: Hook, task: Task, what: string, meta: HookMeta) {
     this.deps.tasks.notice(`🪝 **${task.title}** hook "${hook.name}" (${TRIGGER_INFO[hook.trigger].label}) ${what}`, { ...meta, kind: "hook" }, { coordinator: true, wake: false })
   }
+}
+
+/** "Dec 5, 2026, 09:00 CET", or "Dec 5, 09:00" for a task title. */
+function fmtTime(ts: number, tz: string, short = false) {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    ...(short ? {} : { year: "numeric", timeZoneName: "short" }),
+  }).format(ts)
 }
 
 function windowLabel(ms: number) {

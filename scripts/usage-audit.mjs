@@ -28,8 +28,8 @@ const live = new Database(src, { readonly: true, fileMustExist: true })
 // What was logged before the fix: claude_usage.cost_usd summed per run (or reported_cost_usd once migrated).
 const hasReported = live.prepare("SELECT 1 FROM pragma_table_info('claude_usage') WHERE name = 'reported_cost_usd'").get()
 const loggedRows = live
-  .prepare(`SELECT u.source, u.project_id AS projectId, t.schedule_id AS scheduleId, u.started_at AS startedAt, ${hasReported ? "u.reported_cost_usd" : "u.cost_usd"} AS logged
-            FROM claude_usage u LEFT JOIN tasks t ON t.id = u.task_id`)
+  .prepare(`SELECT u.source, u.project_id AS projectId, u.started_at AS startedAt, ${hasReported ? "u.reported_cost_usd" : "u.cost_usd"} AS logged
+            FROM claude_usage u`)
   .all()
 await live.backup(path.join(tmp, "box-yard.sqlite"))
 live.close()
@@ -42,8 +42,8 @@ midnight.setHours(0, 0, 0, 0)
 const weekStart = new Date(midnight)
 weekStart.setDate(weekStart.getDate() - 6)
 
-const category = (r) => (r.source === "task" ? (r.scheduleId ? "schedules" : "agents") : r.source === "captain" || r.projectId ? "captains" : "coordinator")
-const cats = ["coordinator", "captains", "agents", "schedules", "boxes"]
+const category = (r) => (r.source === "task" ? "agents" : r.source === "captain" || r.projectId ? "captains" : "coordinator")
+const cats = ["coordinator", "captains", "agents", "boxes"]
 const usd = (n) => `$${n.toFixed(2)}`.padStart(10)
 
 console.log(`Data: ${src}  (time zone: ${Intl.DateTimeFormat().resolvedOptions().timeZone})\n`)

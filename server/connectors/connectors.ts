@@ -2,7 +2,6 @@ import { z } from "zod"
 import type { DB } from "../db.js"
 import { BadRequestError, ConflictError, NotFoundError, newId } from "../store.js"
 import { RUNNERS, type Runner } from "../../shared/runner.js"
-import { runsBuiltin } from "../../shared/connectorPresets.js"
 import {
   CONNECTOR_AUTHS,
   CONNECTOR_KINDS,
@@ -10,19 +9,16 @@ import {
   CONNECTOR_SESSIONS,
   CONNECTOR_STATUSES,
   DEFAULT_CONNECTOR_SCOPE,
-  OAUTH_CLIENT_KINDS,
   RESERVED_CONNECTOR_NAMES,
   connectorVar,
   type Connector,
   type ConnectorAuth,
   type ConnectorKind,
-  type ConnectorOAuth,
   type ConnectorScope,
   type ConnectorSecretView,
   type ConnectorSession,
   type ConnectorStatus,
   type ConnectorTest,
-  type OAuthClientKind,
 } from "../../shared/connectors.js"
 import { tokenFingerprint, type SecretBox } from "../identity/secretBox.js"
 
@@ -30,6 +26,7 @@ interface ConnectorRow {
   id: string
   name: string
   label: string
+  /** Unused: from the Gmail preset, removed with Box Yard's OAuth sign-in. */
   preset: string | null
   kind: string
   url: string | null
@@ -40,6 +37,7 @@ interface ConnectorRow {
   header_name: string | null
   header_prefix: string | null
   token_env: string | null
+  /** Unused: Box Yard's OAuth sign-in is gone. */
   oauth_json: string | null
   scope_json: string
   enabled: number
@@ -57,31 +55,6 @@ interface SecretRow {
   fingerprint: string
   expires_at: number | null
   created_at: number
-}
-
-/**
- * The OAuth state a connector keeps, beside its configuration: what discovery found, the client Box Yard registered,
- * and what the last sign-in got. Never a token or a client secret (those are connector_secrets).
- */
-export interface OAuthState {
-  clientKind: OAuthClientKind
-  /** Cody's own client id (desktop, web); a registered one is in `registration`. */
-  clientId: string | null
-  /** The authorization server, as configured (a preset's) or discovered. */
-  issuer: string | null
-  scopes: string[]
-  authParams: Record<string, string>
-  /** The authorization server the last discovery found (or the configured issuer). */
-  authServer?: string | null
-  /** Authorization server metadata from the last discovery (endpoints, methods). */
-  metadata?: Record<string, unknown> | null
-  /** RFC 8707 resource indicator the server named, sent verbatim. */
-  resource?: string | null
-  /** The client Box Yard registered (RFC 7591), for one issuer and redirect address. */
-  registration?: { issuer: string; redirectUri: string; clientId: string; at: number } | null
-  grantedScopes?: string[] | null
-  redirectUri?: string | null
-  signedInAt?: number | null
 }
 
 /** A session asking which connectors it gets. */
@@ -121,22 +94,11 @@ const scopeInput = z
     runners: z.array(z.enum(RUNNERS)).max(RUNNERS.length),
   })
   .strict()
-const oauthInput = z
-  .object({
-    clientKind: z.enum(OAUTH_CLIENT_KINDS).optional(),
-    clientId: z.string().trim().min(1).max(500).nullable().optional(),
-    issuer: z.string().trim().max(2000).nullable().optional(),
-    scopes: z.array(z.string().trim().min(1).max(300)).max(50).optional(),
-    authParams: z.record(z.string().regex(/^[a-z_]{1,40}$/), z.string().max(200)).optional(),
-  })
-  .strict()
-
 /** POST /api/connectors. */
 export const connectorCreate = z
   .object({
     name: z.string().trim().toLowerCase(),
     label: z.string().trim().min(1).max(60).optional(),
-    preset: z.string().trim().max(40).nullable().optional(),
     kind: z.enum(CONNECTOR_KINDS),
     url: z.string().trim().max(2000).nullable().optional(),
     command: z.string().trim().min(1).max(500).nullable().optional(),
@@ -145,7 +107,6 @@ export const connectorCreate = z
     auth: z.enum(CONNECTOR_AUTHS).optional(),
     header: z.object({ name: headerName, prefix: z.string().max(40) }).strict().optional(),
     tokenEnv: envName.nullable().optional(),
-    oauth: oauthInput.nullable().optional(),
     scope: scopeInput.optional(),
     enabled: z.boolean().optional(),
   })
@@ -154,7 +115,7 @@ export const connectorCreate = z
 /** PATCH /api/connectors/:id. */
 export const connectorPatch = connectorCreate.partial().strict()
 
-/** A secret typed into Settings: a token, a client secret or an env value. Not trimmed inside, but no line breaks. */
+/** A secret typed into Settings: a token or an env value. Not trimmed inside, but no line breaks. */
 export const secretValue = z
   .string()
   .trim()
@@ -162,7 +123,7 @@ export const secretValue = z
   .max(8000, "That's too long to be a key or token")
   .regex(/^[^\r\n]+$/, "Keys and tokens are one line")
 
-const SECRET_NAME = /^(token|access_token|refresh_token|client_secret|dcr_client_secret|env:[A-Za-z_][A-Za-z0-9_]{0,63})$/
+const SECRET_NAME = /^(token|env:[A-Za-z_][A-Za-z0-9_]{0,63})$/
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   const r = schema.safeParse(input)
@@ -171,18 +132,16 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
 }
 
 /** The secrets a connector of this shape uses; any other is dropped when its shape changes. */
-function secretsFor(kind: ConnectorKind, auth: ConnectorAuth, clientKind: OAuthClientKind | null): (name: string) => boolean {
+function secretsFor(kind: ConnectorKind, auth: ConnectorAuth): (name: string) => boolean {
   return (name) => {
     if (name.startsWith("env:")) return kind === "stdio"
     if (name === "token") return auth === "token"
-    if (name === "access_token" || name === "refresh_token" || name === "dcr_client_secret") return auth === "oauth"
-    if (name === "client_secret") return auth === "oauth" && clientKind !== "dynamic"
     return false
   }
 }
 
 /**
- * External MCP connectors (docs/connectors.md): the rows, their encrypted secrets, and who gets each one. Every value
+ * MCP servers (docs/connectors.md), "connectors" in the code: the rows, their encrypted secrets, and who gets each one. Every value
  * goes in through here (saveSecret) and comes out only to build a session's MCP config (secret()) or for redaction
  * (secretValues()). list() and get() never carry one.
  */
@@ -190,7 +149,7 @@ export class Connectors {
   private readonly listeners = new Set<() => void>()
   private secretCache: string[] | null = null
   private scopeCache: { id: string; enabled: boolean; scope: ConnectorScope }[] | null = null
-  /** Access tokens replaced in this process: a transcript that printed one before it rotated still gets it redacted. */
+  /** Values replaced or removed in this process: a transcript that printed one before it changed still gets it redacted. */
   private readonly retired: string[] = []
 
   constructor(
@@ -228,12 +187,6 @@ export class Connectors {
     return row ? this.view(row) : null
   }
 
-  /** The OAuth state, for the sign-in and refresh code (server/connectors/oauth.ts). */
-  oauthState(id: string): OAuthState | null {
-    const row = this.row(id)
-    return row ? json<OAuthState | null>(row.oauth_json, null) : null
-  }
-
   private row(id: string): ConnectorRow | undefined {
     return this.d.db.prepare("SELECT * FROM connectors WHERE id = ?").get(id) as ConnectorRow | undefined
   }
@@ -247,42 +200,13 @@ export class Connectors {
       name: s.name,
       fingerprint: s.fingerprint,
       readable: this.d.secrets.open(s.ciphertext) !== null,
-      expiresAt: s.expires_at,
       savedAt: s.created_at,
     }))
     const scope = this.scopeOf(r)
-    const o = json<OAuthState | null>(r.oauth_json, null)
-    const access = secrets.find((s) => s.name === "access_token")
-    const issuerHost = (() => {
-      const endpoint = typeof o?.metadata?.authorization_endpoint === "string" ? o.metadata.authorization_endpoint : o?.issuer
-      try {
-        return endpoint ? new URL(endpoint).host : null
-      } catch {
-        return null
-      }
-    })()
-    const oauth: ConnectorOAuth | null =
-      r.auth === "oauth" && o
-        ? {
-            clientKind: o.clientKind,
-            clientId: o.clientKind === "dynamic" ? (o.registration?.clientId ?? null) : o.clientId,
-            hasClientSecret: secrets.some((s) => s.name === "client_secret"),
-            issuer: o.issuer,
-            signInHost: issuerHost,
-            scopes: o.scopes,
-            grantedScopes: o.grantedScopes ?? null,
-            authParams: o.authParams,
-            refreshable: secrets.some((s) => s.name === "refresh_token" && s.readable),
-            expiresAt: access?.expiresAt ?? null,
-            redirectUri: o.redirectUri ?? null,
-            signedInAt: o.signedInAt ?? null,
-          }
-        : null
     return {
       id: r.id,
       name: r.name,
       label: r.label,
-      preset: r.preset,
       kind: r.kind as ConnectorKind,
       url: r.url,
       command: r.command,
@@ -291,7 +215,6 @@ export class Connectors {
       auth: r.auth as ConnectorAuth,
       header: { name: r.header_name ?? "Authorization", prefix: r.header_prefix ?? "Bearer " },
       tokenEnv: r.token_env,
-      oauth,
       secrets,
       scope,
       enabled: r.enabled === 1,
@@ -371,33 +294,20 @@ export class Connectors {
       command: body.command ?? null,
       auth: body.auth ?? "none",
       tokenEnv: body.tokenEnv ?? null,
-      oauth: body.oauth ?? null,
     })
     this.requireFreeName(shape.name)
     const scope = this.checkScope(body.scope ?? DEFAULT_CONNECTOR_SCOPE)
-    checkBuiltinRunners({ preset: body.preset ?? null, kind: shape.kind, command: shape.command }, scope)
     const id = newId("con")
     const now = Date.now()
-    const oauth: OAuthState | null =
-      shape.auth === "oauth"
-        ? {
-            clientKind: body.oauth?.clientKind ?? "dynamic",
-            clientId: body.oauth?.clientId ?? null,
-            issuer: body.oauth?.issuer ?? null,
-            scopes: body.oauth?.scopes ?? [],
-            authParams: body.oauth?.authParams ?? {},
-          }
-        : null
     this.d.db
       .prepare(
-        `INSERT INTO connectors (id, name, label, preset, kind, url, command, args_json, env_json, auth, header_name, header_prefix, token_env, oauth_json, scope_json, enabled, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO connectors (id, name, label, kind, url, command, args_json, env_json, auth, header_name, header_prefix, token_env, scope_json, enabled, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
         shape.name,
         body.label ?? shape.name,
-        body.preset ?? null,
         shape.kind,
         shape.url,
         shape.command,
@@ -407,10 +317,9 @@ export class Connectors {
         body.header?.name ?? null,
         body.header?.prefix ?? null,
         shape.tokenEnv,
-        oauth ? JSON.stringify(oauth) : null,
         JSON.stringify(scope),
         body.enabled === false ? 0 : 1,
-        shape.auth === "oauth" || shape.auth === "token" ? "needs_auth" : "untested",
+        shape.auth === "token" ? "needs_auth" : "untested",
         now,
         now,
       )
@@ -421,7 +330,6 @@ export class Connectors {
   update(id: string, input: unknown): Connector {
     const current = this.require(id)
     const body = parse(connectorPatch, input)
-    const before = this.oauthState(id)
     const shape = this.checkShape({
       name: body.name ?? current.name,
       kind: body.kind ?? current.kind,
@@ -429,27 +337,12 @@ export class Connectors {
       command: body.command !== undefined ? body.command : current.command,
       auth: body.auth ?? current.auth,
       tokenEnv: body.tokenEnv !== undefined ? body.tokenEnv : current.tokenEnv,
-      oauth: body.oauth !== undefined ? body.oauth : before,
     })
     if (shape.name !== current.name) this.requireFreeName(shape.name, id)
     const scope = body.scope ? this.checkScope(body.scope) : null
-    checkBuiltinRunners({ preset: body.preset !== undefined ? body.preset : current.preset, kind: shape.kind, command: shape.command }, scope ?? current.scope)
-    const oauth: OAuthState | null =
-      shape.auth === "oauth"
-        ? {
-            clientKind: body.oauth?.clientKind ?? before?.clientKind ?? "dynamic",
-            clientId: body.oauth?.clientId !== undefined ? body.oauth.clientId : (before?.clientId ?? null),
-            issuer: body.oauth?.issuer !== undefined ? body.oauth.issuer : (before?.issuer ?? null),
-            scopes: body.oauth?.scopes ?? before?.scopes ?? [],
-            authParams: body.oauth?.authParams ?? before?.authParams ?? {},
-          }
-        : null
-    // A secret belongs to the server or program it was given for: another address, command, kind, auth or OAuth
-    // client forgets the sign-in and the saved values, so an edit never sends one to a new host or program. Cody's own
-    // OAuth client secret stays unless the client changed.
-    const clientChanged = !!(oauth && before && (oauth.clientKind !== before.clientKind || oauth.clientId !== before.clientId || (oauth.issuer ?? null) !== (before.issuer ?? null)))
+    // A secret belongs to the server or program it was given for: another address, command, kind or auth forgets the
+    // saved values, so an edit never sends one to a new host or program.
     const moved =
-      clientChanged ||
       shape.kind !== current.kind ||
       shape.auth !== current.auth ||
       shape.url !== current.url ||
@@ -460,7 +353,6 @@ export class Connectors {
     const set = (col: string, v: unknown) => (sets.push(`${col} = ?`), args.push(v))
     if (shape.name !== current.name) set("name", shape.name)
     if (body.label !== undefined) set("label", body.label)
-    if (body.preset !== undefined) set("preset", body.preset)
     set("kind", shape.kind)
     set("url", shape.url)
     set("command", shape.command)
@@ -472,16 +364,14 @@ export class Connectors {
       set("header_prefix", body.header.prefix)
     }
     set("token_env", shape.tokenEnv)
-    // Moved: the OAuth state keeps its configuration, not what the old server's discovery and sign-in found.
-    set("oauth_json", oauth ? JSON.stringify(moved ? oauth : { ...before, ...oauth }) : null)
     if (scope) set("scope_json", JSON.stringify(scope))
     if (body.enabled !== undefined) set("enabled", body.enabled ? 1 : 0)
     set("updated_at", Date.now())
-    const keep = secretsFor(shape.kind, shape.auth, oauth?.clientKind ?? null)
+    const keep = secretsFor(shape.kind, shape.auth)
     this.d.db.transaction(() => {
       this.d.db.prepare(`UPDATE connectors SET ${sets.join(", ")} WHERE id = ?`).run(...args, id)
-      for (const s of this.secretRows(id)) if (!keep(s.name) || (moved && (s.name !== "client_secret" || clientChanged))) this.dropSecret(id, s.name)
-      if (moved) this.d.db.prepare("UPDATE connectors SET status = ?, status_detail = NULL, test_json = NULL WHERE id = ?").run(shape.auth === "oauth" || shape.auth === "token" ? "needs_auth" : "untested", id)
+      for (const s of this.secretRows(id)) if (!keep(s.name) || moved) this.dropSecret(id, s.name)
+      if (moved) this.d.db.prepare("UPDATE connectors SET status = ?, status_detail = NULL, test_json = NULL WHERE id = ?").run(shape.auth === "token" ? "needs_auth" : "untested", id)
     })()
     this.changed()
     return this.require(id)
@@ -506,14 +396,32 @@ export class Connectors {
     this.changed()
   }
 
-  /** Save a secret (a token, a client secret, an env value or a sign-in's tokens). */
-  saveSecret(id: string, name: string, value: unknown, o: { expiresAt?: number | null } = {}) {
+  /**
+   * Remove the connectors that signed in with Box Yard's own OAuth, which is gone, and their secrets: they'd
+   * reach no session any more. Returns their labels, for one notice. Runs at start; a no-op once they're gone.
+   */
+  removeOAuthConnectors(): string[] {
+    const rows = this.d.db.prepare("SELECT * FROM connectors WHERE auth NOT IN ('none', 'token', 'env')").all() as ConnectorRow[]
+    if (!rows.length) return []
+    this.d.db.transaction(() => {
+      for (const r of rows) {
+        for (const s of this.secretRows(r.id)) this.retire(s)
+        this.d.db.prepare("DELETE FROM connector_secrets WHERE connector_id = ?").run(r.id)
+        this.d.db.prepare("DELETE FROM connectors WHERE id = ?").run(r.id)
+      }
+    })()
+    this.changed()
+    return rows.map((r) => r.label)
+  }
+
+  /** Save a secret (a token or an env value). */
+  saveSecret(id: string, name: string, value: unknown) {
     const c = this.require(id)
     if (!SECRET_NAME.test(name)) throw new BadRequestError(`${name} isn't a secret a connector keeps.`)
-    if (!secretsFor(c.kind, c.auth, c.oauth?.clientKind ?? null)(name)) throw new BadRequestError(`This connector doesn't use ${name.startsWith("env:") ? `a secret env var (it isn't a command)` : `a ${name.replace(/_/g, " ")}`}.`)
+    if (!secretsFor(c.kind, c.auth)(name)) throw new BadRequestError(`This connector doesn't use ${name.startsWith("env:") ? `a secret env var (it isn't a command)` : `a ${name.replace(/_/g, " ")}`}.`)
     const v = parse(secretValue, value)
     if (name.startsWith("env:") && name.slice(4) in c.env) throw new BadRequestError(`${name.slice(4)} is one of its plain env vars: remove it there first.`)
-    this.putSecret(id, name, v, o.expiresAt ?? null)
+    this.putSecret(id, name, v)
     if (name === "token") this.setStatus(id, "untested", null)
     this.changed()
   }
@@ -524,7 +432,7 @@ export class Connectors {
     this.changed()
   }
 
-  /** A secret's value, server-side only: for a session's MCP config, a test or a refresh. null when absent or unreadable. */
+  /** A secret's value, server-side only: for a session's MCP config or a test. null when absent or unreadable. */
   secret(id: string, name: string): string | null {
     const row = this.d.db.prepare("SELECT ciphertext FROM connector_secrets WHERE connector_id = ? AND name = ?").get(id, name) as { ciphertext: string } | undefined
     return row ? this.d.secrets.open(row.ciphertext) : null
@@ -548,36 +456,6 @@ export class Connectors {
       .map((s) => s.name.slice(4))
   }
 
-  /** What a sign-in or refresh got: the access token (and a refresh token when there's a new one), saved together. */
-  saveTokens(id: string, t: { accessToken: string; refreshToken?: string | null; expiresAt: number | null }, state: Partial<OAuthState>) {
-    const current = this.oauthState(id)
-    if (!current) throw new BadRequestError("This connector doesn't sign in with OAuth.")
-    this.d.db.transaction(() => {
-      this.putSecret(id, "access_token", t.accessToken, t.expiresAt)
-      if (t.refreshToken) this.putSecret(id, "refresh_token", t.refreshToken, null)
-      this.d.db.prepare("UPDATE connectors SET oauth_json = ?, updated_at = ? WHERE id = ?").run(JSON.stringify({ ...current, ...state }), Date.now(), id)
-    })()
-    this.changed()
-  }
-
-  /** Discovery and registration results, kept so a refresh or the next sign-in needn't ask again. */
-  saveOAuthState(id: string, state: Partial<OAuthState>) {
-    const current = this.oauthState(id)
-    if (!current) return
-    this.d.db.prepare("UPDATE connectors SET oauth_json = ? WHERE id = ?").run(JSON.stringify({ ...current, ...state }), id)
-  }
-
-  /** Forget a sign-in: its tokens go, and the connector needs signing in again. */
-  signOut(id: string, detail: string | null = null) {
-    this.require(id)
-    this.d.db.transaction(() => {
-      this.dropSecret(id, "access_token")
-      this.dropSecret(id, "refresh_token")
-      this.d.db.prepare("UPDATE connectors SET status = 'needs_auth', status_detail = ?, updated_at = ? WHERE id = ?").run(detail, Date.now(), id)
-    })()
-    this.changed()
-  }
-
   setStatus(id: string, status: ConnectorStatus, detail: string | null) {
     const r = this.row(id)
     if (!r || (r.status === status && r.status_detail === detail)) return
@@ -591,7 +469,7 @@ export class Connectors {
     this.changed()
   }
 
-  /** Every connector secret in effect (and access tokens this process replaced), for redaction; cached until one changes. */
+  /** Every connector secret in effect (and values this process replaced), for redaction; cached until one changes. */
   secretValues(): string[] {
     if (this.secretCache) return this.secretCache
     const rows = this.d.db.prepare("SELECT ciphertext FROM connector_secrets").all() as { ciphertext: string }[]
@@ -606,7 +484,7 @@ export class Connectors {
 
   // ---------- helpers ----------
 
-  private putSecret(id: string, name: string, value: string, expiresAt: number | null) {
+  private putSecret(id: string, name: string, value: string) {
     const old = this.d.db.prepare("SELECT * FROM connector_secrets WHERE connector_id = ? AND name = ?").get(id, name) as SecretRow | undefined
     if (old) this.retire(old)
     this.d.db
@@ -614,7 +492,7 @@ export class Connectors {
         `INSERT INTO connector_secrets (connector_id, name, ciphertext, fingerprint, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (connector_id, name) DO UPDATE SET ciphertext = excluded.ciphertext, fingerprint = excluded.fingerprint, expires_at = excluded.expires_at, created_at = excluded.created_at`,
       )
-      .run(id, name, this.d.secrets.seal(value), tokenFingerprint(value), expiresAt, Date.now())
+      .run(id, name, this.d.secrets.seal(value), tokenFingerprint(value), null, Date.now())
     this.d.db.prepare("UPDATE connectors SET updated_at = ? WHERE id = ?").run(Date.now(), id)
     this.secretCache = null
   }
@@ -658,7 +536,6 @@ export class Connectors {
     command: string | null
     auth: ConnectorAuth
     tokenEnv: string | null
-    oauth: { clientKind?: OAuthClientKind; clientId?: string | null; issuer?: string | null } | null
   }) {
     const name = s.name.trim().toLowerCase()
     if (!CONNECTOR_NAME_RE.test(name)) throw new BadRequestError("A connector's name is lowercase letters, digits, - and _, starting with a letter (it becomes its tools' prefix, like mcp__gmail__search).")
@@ -667,19 +544,11 @@ export class Connectors {
     if ((RESERVED_CONNECTOR_NAMES as readonly string[]).includes(name)) throw new BadRequestError(`${name} is Box Yard's own MCP server: pick another name.`)
     if (s.kind === "stdio") {
       if (!s.command) throw new BadRequestError("A command connector needs its command (like npx).")
-      if (s.auth === "oauth" || s.auth === "token") {
-        if (!s.tokenEnv) throw new BadRequestError("Name the env var its token goes in (tokenEnv), like GOOGLE_ACCESS_TOKEN.")
-      }
+      if (s.auth === "token" && !s.tokenEnv) throw new BadRequestError("Name the env var its token goes in (tokenEnv), like API_KEY.")
     } else {
       if (!s.url) throw new BadRequestError("A remote connector needs its server's address.")
       checkServerUrl(s.url)
       if (s.auth === "env") throw new BadRequestError("Secret env vars are for command connectors; a remote server takes a token.")
-    }
-    if (s.auth === "oauth") {
-      const kind = s.oauth?.clientKind ?? "dynamic"
-      if (kind !== "dynamic" && !s.oauth?.clientId) throw new BadRequestError("Give the client id of the OAuth client you made, or let Box Yard register one (dynamic).")
-      if (s.oauth?.issuer) checkServerUrl(s.oauth.issuer, "The authorization server")
-      if (s.kind === "stdio" && kind === "dynamic" && !s.oauth?.issuer) throw new BadRequestError("A command can't be asked where to sign in: give the authorization server (issuer).")
     }
     return { name, kind: s.kind, url: s.kind === "stdio" ? null : s.url, command: s.kind === "stdio" ? s.command : null, auth: s.auth, tokenEnv: s.kind === "stdio" ? s.tokenEnv : null }
   }
@@ -700,12 +569,6 @@ export class Connectors {
     }
     return { sessions, projects, runners }
   }
-}
-
-/** A server Box Yard ships runs on this computer only (server/connectors/builtin.ts): its agents can't be elsewhere. */
-function checkBuiltinRunners(c: { preset: string | null; kind: ConnectorKind; command: string | null }, scope: ConnectorScope) {
-  if (runsBuiltin(c) && scope.sessions.includes("agent") && scope.runners.some((r) => r !== "local"))
-    throw new BadRequestError("Box Yard's Gmail server runs on this computer only, so its agents can only be on the local runner.")
 }
 
 /** One line on where a connector reaches, for the MCP tool and errors. */

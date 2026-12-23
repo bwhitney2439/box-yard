@@ -208,7 +208,7 @@ export function VoicePanel({ fid }: { fid: (k: string) => string }) {
         <RecentLines />
       </Row>
       <p className="mt-2 text-xs text-zinc-500">
-        The provider, its voice and keys are saved on the server for every browser; everything else is saved in this browser only. Toggle voice from the speaker in the Coordinator header, or press <kbd className="rounded bg-zinc-800 px-1">Alt</kbd>+
+        The provider, its voice and keys are saved on the server for every browser; everything else is saved in this browser only. Toggle voice from the Coordinator header's ⋯ menu, or press <kbd className="rounded bg-zinc-800 px-1">Alt</kbd>+
         <kbd className="rounded bg-zinc-800 px-1">Shift</kbd>+<kbd className="rounded bg-zinc-800 px-1">V</kbd>.
       </p>
       <DictationSection fid={fid} />

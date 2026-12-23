@@ -24,7 +24,7 @@ import { countNewComments, prViewKey, type PrRemark } from "../shared/prComments
  * points are left (well before PrTracker's own floor, so the PR states keep coming), honours a pause PrTracker or
  * GitHub set, and backs off exponentially after errors. Merged and closed PRs are never asked about.
  *
- * The task page refreshes its own PR sooner: its PR sheet asks GitHub when the task opens and once a minute while it
+ * The task page refreshes its own PR sooner: its PR section in ⓘ (and the header chip) asks GitHub when the task opens and once a minute while it
  * stays open (server/prDetails.ts, at most every 20 s however many tabs), and that same query carries the comments
  * (PR_ACTIVITY_FIELDS, still 1 point), which `ingest` saves like a round's answer.
  */
@@ -38,7 +38,7 @@ export const COMMENTS_RATE_FLOOR = 1000
 /** The first round after the server starts waits this long, so the PR states are read first. */
 export const PR_COMMENTS_START_DELAY_MS = 5_000
 
-/** What's read of one PR to count its comments; shared with the PR sheet's query (server/prDetails.ts). */
+/** What's read of one PR to count its comments; shared with the PR section's query (server/prDetails.ts). */
 export const PR_ACTIVITY_FIELDS = `updatedAt author { login }
   comments(last: 100) { nodes { createdAt author { login } } }
   reviews(last: 50) { nodes { state submittedAt body author { login } } }
@@ -241,7 +241,7 @@ export class PrCommentTracker {
   }
 
   /**
-   * GitHub answered about one PR (a round here, or the task page's PR sheet): count what was written since its last
+   * GitHub answered about one PR (a round here, or the task details' PR section): count what was written since its last
    * view, as of now (a view recorded while the request was out counts), and save it on every task that has the PR.
    * Null while the count is off.
    */

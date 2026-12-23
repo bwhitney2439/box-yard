@@ -16,7 +16,6 @@ export const BOOT_KEYS: Record<BootPath, QueryKey> = {
   "/api/agent-settings": keys.agentSettings,
   "/api/settings": keys.settings,
   "/api/notifications?limit=50": keys.notifications,
-  "/api/schedules": keys.schedules,
   "/api/artifacts": keys.artifacts,
   "/api/boxes": keys.boxes,
 }

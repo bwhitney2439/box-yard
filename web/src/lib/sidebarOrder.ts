@@ -56,8 +56,7 @@ const taskList = (rows: readonly SidebarRow[], projectId: string, parentTaskId?:
 })
 
 /**
- * The list the row with tree key `key` is in, and its place there. Null for a row that doesn't move: the Coordinator,
- * a fold's own row, and "Waiting on you", which is a queue in the order things need Cody.
+ * The list the row with tree key `key` is in, and its place there. Null for a row that doesn't move: the Coordinator or a fold's own row.
  */
 export function orderSpot(groups: Groups, key: string | null): OrderSpot | null {
   if (!key) return null

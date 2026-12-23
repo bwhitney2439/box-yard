@@ -1,10 +1,10 @@
 import { AppLink } from "./ui"
-// Hooks: automations on task events. One panel serves a project's Hooks tab (the Captain's hooks) and the
+// Hooks: automations on task events, or at set times (the "time" trigger). One panel serves a project's Hooks tab (the Captain's hooks) and the
 // global section in Settings (the Coordinator's). A list with on/off switches and a "Recent runs" view as
 // tabs, the templates not added yet below the list, and a centered editor Modal with a live preview of the prompt.
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import { useSearchParams } from "wouter"
-import { ChevronDown, ChevronRight, GitMerge, History, Pencil, Plus, Trash2, Webhook } from "lucide-react"
+import { ChevronDown, ChevronRight, Clock, GitMerge, History, Pencil, Plus, Trash2, Webhook } from "lucide-react"
 import {
   useCreateHook,
   useDeleteHook,
@@ -14,14 +14,17 @@ import {
   useHooks,
   useOwnerName,
   useProjects,
+  useSettings,
   useTasks,
   useToggleHook,
   useUpdateHook,
 } from "../lib/queries"
 import {
+  CRON_PRESETS,
   HOOK_LIST_FILTERS,
   RUN_FILTERS,
   actionHint,
+  actionsFor,
   draftFromHook,
   draftFromTemplate,
   draftProblems,
@@ -39,7 +42,9 @@ import {
   runCounts,
   templateHint,
   triggerHint,
+  upcomingRuns,
   variableHint,
+  withTrigger,
   type HookDraft,
   type HookListFilter,
 } from "../lib/hookForm"
@@ -51,6 +56,7 @@ import {
   HOOK_VARIABLES,
   TRIGGER_INFO,
   VARIABLE_INFO,
+  cronProblem,
   hookSummary,
   renderHookTemplate,
   shortSha,
@@ -62,7 +68,8 @@ import {
   type HookVariable,
   type HookWithLastRun,
 } from "../../../shared/hooks"
-import { Button, Chip, Empty, Field, FieldGroup, FormNote, Select, TOUCH_FIELD, TOUCH_SIZE, TimeAgo, cx, inputClass } from "./ui"
+import { Button, Chip, Empty, Field, FieldGroup, FormNote, Select, TOUCH_FIELD, TOUCH_SIZE, TimeAgo, cx, inputClass, useMinuteClock } from "./ui"
+import { cronWhen, nextRunText } from "../lib/timeText"
 import { Loading } from "./Loading"
 import { Modal } from "./Modal"
 import { SettingsField, SearchHighlight, useSettingsSearching } from "../lib/settingsSearch"
@@ -142,8 +149,8 @@ export function HooksPanel({ projectId, intro = true }: { projectId: string | nu
           {intro && (
             <p className="min-w-0 flex-1 text-sm text-zinc-500">
               {projectId
-                ? "Automations on this project's task events, run by its Captain. A hook sends a prompt to the task, the Captain or the Coordinator, or starts a task, when a task finishes, opens a PR, fails, needs you, or its PR merges."
-                : "Global hooks run on every project's task events. Project hooks are on each project's Hooks tab."}
+                ? "Automations on this project's task events, run by its Captain. A hook sends a prompt to the task, the Captain or the Coordinator, or starts a task, when a task finishes, opens a PR, fails, needs you, or its PR merges, or at set times for recurring work."
+                : "Global hooks run on every project's task events, or at set times. Project hooks are on each project's Hooks tab."}
             </p>
           )}
           {newHook()}
@@ -182,7 +189,7 @@ export function HooksPanel({ projectId, intro = true }: { projectId: string | nu
       {view === "list" ? (
         hooks.isLoading ? <Loading count={2} label="Loading hooks" /> : list.length === 0 ? (
           <Empty icon={<Webhook className="h-8 w-8" />} title="No hooks yet">
-            Add the merge template above, or a hook of your own. You can also ask the {projectId ? "Captain" : "Coordinator"}: "when a PR is ready, ask the agent to merge it".
+            Add the merge template above, or a hook of your own. You can also ask the {projectId ? "Captain" : "Coordinator"}: "when a PR is ready, ask the agent to merge it", or "every weekday at 9, summarize the open PRs".
           </Empty>
         ) : shown.length === 0 ? (
           <p className="text-sm text-zinc-500">No hooks are {listFilter === "on" ? "on" : "off"}.</p>
@@ -379,6 +386,7 @@ function HookRow({ hook: h, enabled, onEnabled, onEdit }: { hook: HookWithLastRu
             ))}
           </div>
         )}
+        {h.trigger === "time" && h.cron && <TimeLine hook={h} enabled={enabled} />}
         <p className="mt-1.5 line-clamp-2 text-xs wrap-anywhere text-zinc-500"><SearchHighlight text={h.prompt} /></p>
         <div className="mt-1.5 text-[11px] text-zinc-500">
           {last ? (
@@ -431,7 +439,7 @@ function RunsView({ runs, hooks, loading }: { runs: HookRun[]; hooks: Hook[]; lo
   if (!runs.length)
     return (
       <Empty icon={<History className="h-8 w-8" />} title="No runs yet">
-        Each time a hook matches a task event, it's logged here: what it sent, and whether it fired, was held back by a guard, or failed.
+        Each time a hook matches a task event or its time comes, it's logged here: what it sent, and whether it fired, was held back by a guard, or failed.
       </Empty>
     )
   return (
@@ -525,6 +533,8 @@ function HookEditor({
   const projects = useProjects()
   const tasks = useTasks()
   const ownerName = useOwnerName()
+  const settings = useSettings()
+  const defaultTz = settings.data?.defaultTimezone ?? "UTC"
   const create = useCreateHook()
   const update = useUpdateHook()
   const [d, setD] = useState(initial)
@@ -547,14 +557,15 @@ function HookEditor({
   const reasonId = useId()
   const nameId = useId()
   const set = <K extends keyof HookDraft>(key: K, value: HookDraft[K]) => setD((x) => ({ ...x, [key]: value }))
-  const problems = draftProblems(d)
+  const timed = d.trigger === "time"
+  const problems = draftProblems(d, projectId)
   const warnings = draftWarnings(d)
   const failure = (create.error ?? update.error) as Error | null
   const dirty = JSON.stringify(d) !== JSON.stringify(initial)
   const project = projects.data?.find((p) => p.id === projectId)
   const input = draftToInput(d, projectId)
   const filterCount = Object.keys(input.filters).length
-  const limitStops = draftProblems({ ...d, maxFiresPerTask: "1" }).length < problems.length
+  const limitStops = draftProblems({ ...d, maxFiresPerTask: "1" }, projectId).length < problems.length
   const moreOpen = more || limitStops
 
   // Real tasks to preview with: this project's (or any, for a global hook), PRs first.
@@ -566,8 +577,14 @@ function HookEditor({
         .slice(0, 30),
     [tasks.data, projectId],
   )
-  const previewTask = candidates.find((t) => t.id === sampleTask) ?? null
-  const vars = previewVars(previewTask, projects.data?.find((p) => p.id === previewTask?.projectId)?.name)
+  const previewTask = timed ? null : (candidates.find((t) => t.id === sampleTask) ?? null)
+  // A time hook fills in only {project}: its own, or the one its filter picks.
+  const timeProject = projects.data?.find((p) => p.id === (projectId ?? d.projectFilter))?.name ?? ""
+  const vars = timed ? { project: timeProject } : previewVars(previewTask, projects.data?.find((p) => p.id === previewTask?.projectId)?.name)
+  const variables = timed ? HOOK_VARIABLES.filter((v) => v === "project") : HOOK_VARIABLES
+  const timeTz = d.timezone.trim() || defaultTz
+  const now = useMinuteClock()
+  const nextTime = timed ? upcomingRuns(d.cron, timeTz, now, 1)[0] : undefined
   const rendered = renderHookTemplate(d.prompt, vars)
 
   const addVariable = (name: string) => {
@@ -657,7 +674,7 @@ function HookEditor({
 
         <div className="grid gap-4 @lg:grid-cols-2">
           <Field label="When" hint={triggerHint(d.trigger)}>
-            <Select className={cx(TOUCH_FIELD, "w-full")} value={d.trigger} onChange={(e) => set("trigger", e.target.value as HookDraft["trigger"])}>
+            <Select className={cx(TOUCH_FIELD, "w-full")} value={d.trigger} onChange={(e) => setD((x) => withTrigger(x, e.target.value as HookDraft["trigger"], projectId))}>
               {HOOK_TRIGGERS.map((t) => (
                 <option key={t} value={t}>
                   {TRIGGER_INFO[t].label}
@@ -667,7 +684,7 @@ function HookEditor({
           </Field>
           <Field label="Then" hint={actionHint(d.action)}>
             <Select className={cx(TOUCH_FIELD, "w-full")} value={d.action} onChange={(e) => set("action", e.target.value as HookDraft["action"])}>
-              {HOOK_ACTIONS.map((a) => (
+              {actionsFor(d.trigger, HOOK_ACTIONS).map((a) => (
                 <option key={a} value={a}>
                   {ACTION_INFO[a].label}
                 </option>
@@ -676,7 +693,17 @@ function HookEditor({
           </Field>
         </div>
 
-        <div className="rounded-xl border border-zinc-800/80">
+        {timed && (
+          <TimeFields
+            d={d}
+            set={set}
+            now={now}
+            defaultTz={defaultTz}
+            projects={!projectId && (d.action === "message_captain" || d.action === "create_task") ? (projects.data ?? []) : null}
+          />
+        )}
+
+        {!timed && <div className="rounded-xl border border-zinc-800/80">
           <button type="button" onClick={() => setFiltersOpen((v) => !v)} className="flex min-h-11 w-full flex-wrap items-center gap-x-2 px-3 py-2 text-left text-sm text-zinc-300 pointer-fine:@lg:min-h-0" aria-expanded={filtersOpen}>
             {filtersOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
             Filters
@@ -725,11 +752,6 @@ function HookEditor({
                 <Check checked={d.includeDrafts} onChange={(v) => set("includeDrafts", v)}>
                   Include draft PRs
                 </Check>
-                {d.trigger === "schedule.run_finished" && (
-                  <Check checked={d.includeQuiet} onChange={(v) => set("includeQuiet", v)}>
-                    Include quiet no-op runs
-                  </Check>
-                )}
                 {d.trigger === "task.finished" && (
                   <Check checked={d.includeAgentWakes} onChange={(v) => set("includeAgentWakes", v)}>
                     Include turns another agent woke
@@ -738,11 +760,11 @@ function HookEditor({
               </div>
             </div>
           )}
-        </div>
+        </div>}
 
         {d.action === "create_task" && (
-          <Field label="New task's title" hint="Variables work here too.">
-            <input className={cx(inputClass, TOUCH_FIELD)} value={d.taskTitle} onChange={(e) => set("taskTitle", e.target.value)} placeholder="Review {task_title}" />
+          <Field label="New task's title" hint={timed ? "Each run's task adds the time it was due." : "Variables work here too."}>
+            <input className={cx(inputClass, TOUCH_FIELD)} value={d.taskTitle} onChange={(e) => set("taskTitle", e.target.value)} placeholder={timed ? "Nightly test run" : "Review {task_title}"} />
           </Field>
         )}
 
@@ -750,7 +772,7 @@ function HookEditor({
         <div className="space-y-1.5" onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setHintVar(null)}>
           <span className="block text-xs font-medium tracking-wide whitespace-nowrap text-zinc-400 uppercase">Prompt</span>
           <div role="group" aria-label="Insert a variable" className="flex flex-wrap gap-1">
-            {HOOK_VARIABLES.map((v) => (
+            {variables.map((v) => (
               <button
                 key={v}
                 type="button"
@@ -768,7 +790,7 @@ function HookEditor({
             ))}
           </div>
           <span aria-live="polite" className="block text-xs text-zinc-500">
-            {hintVar ? variableHint(hintVar) : "Tap to insert. PR variables are empty for tasks without a PR."}
+            {hintVar ? variableHint(hintVar) : timed ? "Tap to insert. A time hook has no task, so only {project} is filled in." : "Tap to insert. PR variables are empty for tasks without a PR."}
           </span>
           <textarea
             ref={promptRef}
@@ -783,7 +805,7 @@ function HookEditor({
               setHintVar(null)
               set("prompt", e.target.value)
             }}
-            placeholder="Please merge {pr_url} once the checks pass."
+            placeholder={timed ? "Summarize the open PRs and anything waiting on me." : "Please merge {pr_url} once the checks pass."}
           />
           {warnings.map((w) => (
             <span key={w} className="block text-xs text-amber-300/90">
@@ -795,15 +817,15 @@ function HookEditor({
         <div className="rounded-xl border border-zinc-800/80">
           <button type="button" onClick={() => setMore(limitStops || !more)} className="flex min-h-11 w-full flex-wrap items-center gap-x-2 px-3 py-2 text-left text-sm text-zinc-300 pointer-fine:@lg:min-h-0" aria-expanded={moreOpen}>
             {moreOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-            Preview and limits
-            <span className="text-xs text-zinc-500">{limitsSummary(d)}</span>
+            {timed ? "Preview" : "Preview and limits"}
+            <span className="text-xs text-zinc-500">{timed ? (nextTime ? `next ${nextRunText(nextTime, timeTz, now)}` : "") : limitsSummary(d)}</span>
           </button>
           {moreOpen && (
             <div className="space-y-4 border-t border-zinc-800/80 p-3">
               <div className="space-y-2 rounded-lg bg-zinc-950/50 p-3" data-testid="hook-preview">
                 <div className="flex flex-col gap-2 @lg:flex-row @lg:items-center">
                   <span className="text-xs font-medium tracking-wide text-zinc-400 uppercase">Preview</span>
-                  <Select size="sm" className={cx(TOUCH_FIELD, "w-full @lg:ml-auto @lg:w-64")} value={sampleTask} onChange={(e) => setSampleTask(e.target.value)} aria-label="Preview with">
+                  {!timed && <Select size="sm" className={cx(TOUCH_FIELD, "w-full @lg:ml-auto @lg:w-64")} value={sampleTask} onChange={(e) => setSampleTask(e.target.value)} aria-label="Preview with">
                     <option value="">Sample values</option>
                     {candidates.map((t) => (
                       <option key={t.id} value={t.id}>
@@ -811,22 +833,24 @@ function HookEditor({
                         {t.title}
                       </option>
                     ))}
-                  </Select>
+                  </Select>}
                 </div>
-                {d.action === "create_task" && <div className="text-xs text-zinc-400">Task: <span className="text-zinc-200">{renderHookTemplate(d.taskTitle, vars) || "(no title)"}</span></div>}
+                {d.action === "create_task" && <div className="text-xs text-zinc-400">Task: <span className="text-zinc-200">{renderHookTemplate(d.taskTitle, vars) || "(no title)"}{timed && nextTime ? ` · ${new Date(nextTime).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: timeTz })}` : ""}</span></div>}
                 <div className="text-[11px] font-semibold text-yard-400">Hook: {d.name.trim() || "(unnamed)"}</div>
                 <div className="max-h-56 overflow-y-auto text-sm whitespace-pre-wrap wrap-anywhere text-zinc-200">{rendered || <span className="text-zinc-600">The prompt shows here with its variables filled in.</span>}</div>
                 <p className="text-[11px] text-zinc-500">
                   {d.action === "send_to_task"
                     ? `The agent gets it as a message from the hook (not from ${ownerName}); its transcript labels it like this.`
                     : d.action === "create_task"
-                      ? "The new task starts with this prompt."
-                      : `The ${d.action === "message_captain" ? "Captain" : "Coordinator"} gets it as a message from the hook.`}{" "}
+                      ? timed
+                        ? "Each run starts a new task with this prompt, skipped while the last one is still going. A run with nothing to do can finish quietly."
+                        : "The new task starts with this prompt."
+                      : `The ${d.action === "message_captain" ? "Captain" : "Coordinator"} gets it as a message from the hook${timed ? " at each time" : ""}.`}{" "}
                   Every fire also goes to the Captain and the Coordinator as an update.
                 </p>
               </div>
 
-              <div className="flex flex-col gap-3 text-sm text-zinc-300 @lg:flex-row @lg:flex-wrap @lg:items-center @lg:gap-x-6">
+              {!timed && <div className="flex flex-col gap-3 text-sm text-zinc-300 @lg:flex-row @lg:flex-wrap @lg:items-center @lg:gap-x-6">
                 <label className="flex items-center gap-2 whitespace-nowrap">
                   At most
                   <input type="number" min={1} max={50} className={cx(inputClass, TOUCH_FIELD, "max-w-20")} value={d.maxFiresPerTask} onChange={(e) => set("maxFiresPerTask", e.target.value)} />
@@ -835,7 +859,7 @@ function HookEditor({
                 <Check checked={d.allowSelfTrigger} onChange={(v) => set("allowSelfTrigger", v)}>
                   Fire on its own turns too
                 </Check>
-              </div>
+              </div>}
             </div>
           )}
         </div>
@@ -850,5 +874,99 @@ function Check({ checked, onChange, children }: { checked: boolean; onChange: (v
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       {children}
     </label>
+  )
+}
+
+/** Every IANA zone the browser knows, for the time zone field's suggestions. */
+const TIME_ZONES: string[] = (Intl as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.("timeZone") ?? []
+
+/**
+ * A time hook's when: its cron (with one-click presets) and time zone, the cron in words and its next three runs.
+ * `projects`: a global hook that messages a Captain or creates a task picks its project here (null: it needs none).
+ */
+function TimeFields({
+  d,
+  set,
+  now,
+  defaultTz,
+  projects,
+}: {
+  d: HookDraft
+  set: <K extends keyof HookDraft>(key: K, value: HookDraft[K]) => void
+  now: number
+  defaultTz: string
+  projects: { id: string; name: string }[] | null
+}) {
+  const zonesId = useId()
+  const tz = d.timezone.trim() || defaultTz
+  const problem = cronProblem(d.cron)
+  const runs = problem ? [] : upcomingRuns(d.cron, tz, now)
+  return (
+    <div className="space-y-3 rounded-xl border border-zinc-800/80 p-3" data-testid="hook-time">
+      <div className="grid gap-4 @lg:grid-cols-2">
+        <Field label="Cron" hint="Minute, hour, day of month, month, weekday.">
+          <input className={cx(inputClass, TOUCH_FIELD, "font-mono")} value={d.cron} onChange={(e) => set("cron", e.target.value)} placeholder="0 9 * * 1-5" spellCheck={false} autoCapitalize="off" />
+        </Field>
+        <Field label="Time zone" hint={d.timezone.trim() ? undefined : `Box Yard's default: ${defaultTz}.`}>
+          <input list={zonesId} className={cx(inputClass, TOUCH_FIELD)} value={d.timezone} onChange={(e) => set("timezone", e.target.value)} placeholder={defaultTz} spellCheck={false} autoCapitalize="off" />
+          <datalist id={zonesId}>
+            {TIME_ZONES.map((z) => (
+              <option key={z} value={z} />
+            ))}
+          </datalist>
+        </Field>
+      </div>
+      <div role="group" aria-label="Common times" className="flex flex-wrap gap-1.5">
+        {CRON_PRESETS.map((p) => (
+          <Chip key={p.cron} on={d.cron.trim() === p.cron} onClick={() => set("cron", p.cron)}>
+            {p.label}
+          </Chip>
+        ))}
+      </div>
+      <div aria-live="polite" className="rounded-lg bg-zinc-950/50 px-3 py-2 text-xs" data-testid="hook-next-runs">
+        {problem ? (
+          <span className="text-amber-300/90">{problem}</span>
+        ) : (
+          <>
+            <div className="flex items-center gap-1.5 text-zinc-200">
+              <Clock className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+              {cronWhen(d.cron, tz)}
+            </div>
+            <ul className="mt-1.5 space-y-0.5 pl-5 text-zinc-400">
+              {runs.map((ts) => (
+                <li key={ts}>{nextRunText(ts, tz, now)}</li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+      {projects && (
+        <Field label="Project" hint="The project whose Captain it messages, or where it starts the task.">
+          <Select className={cx(TOUCH_FIELD, "w-full")} value={d.projectFilter} onChange={(e) => set("projectFilter", e.target.value)}>
+            <option value="">Pick a project</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
+    </div>
+  )
+}
+
+/** A time hook's row line: "Every weekday at 9:00 AM Chicago · next Tomorrow 9:00 AM · in 7h", or "paused" when off. */
+function TimeLine({ hook: h, enabled }: { hook: Hook; enabled: boolean }) {
+  const settings = useSettings()
+  const now = useMinuteClock()
+  const tz = h.timezone ?? settings.data?.defaultTimezone ?? "UTC"
+  const next = enabled ? (h.nextRunAt ?? upcomingRuns(h.cron ?? "", tz, now, 1)[0]) : undefined
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-zinc-400" data-testid="hook-time-line">
+      <Clock className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+      <span className="text-zinc-300">{cronWhen(h.cron ?? "", tz)}</span>
+      <span className="text-zinc-500">· {next ? `next ${nextRunText(next, tz, now)}` : "paused"}</span>
+    </div>
   )
 }

@@ -1,5 +1,5 @@
-// A small 5-field cron parser with time zone support. Shared by the server
-// (to schedule runs) and the web app (to preview the next runs in the form).
+// A small 5-field cron parser with time zone support, for hooks with the "time" trigger. Shared by the
+// server (to fire them) and the web app (to preview the next runs in the hook form).
 //
 //   ┌ minute (0-59)
 //   │ ┌ hour (0-23)
@@ -98,12 +98,6 @@ export function parseCron(expr: string): Cron {
     daysRestricted: d !== "*" && !d.startsWith("*/"),
     weekdaysRestricted: wd !== "*" && !wd.startsWith("*/"),
   }
-}
-
-/** The expression with macros expanded to 5 fields (for services that only take plain cron). */
-export function expandCron(expr: string): string {
-  const source = parseCron(expr).source
-  return MACROS[source.toLowerCase()] ?? source
 }
 
 export function isValidTimeZone(tz: string): boolean {

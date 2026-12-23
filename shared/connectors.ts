@@ -1,6 +1,7 @@
-// External MCP connectors (docs/connectors.md): MCP servers Box Yard passes into some of its Claude Code sessions, like
-// Gmail, Notion or Linear. Each is a remote server (a URL) or a command, signs in with OAuth, a token or secret env vars,
-// and says who gets it: the Coordinator, Captains and/or agents, of all or chosen projects, on which runners.
+// MCP servers (docs/connectors.md; "connectors" in the code): external MCP servers Box Yard passes into some of its
+// Claude Code sessions, like Notion, Linear or Gmail. Each is a remote server (a URL) or a command, signs in with a token
+// or secret env vars, and says who gets it: the Coordinator, Captains and/or agents, of all or chosen projects, on which
+// runners.
 // The browser, the API and the model only ever see what's here: never a token, key or secret env value.
 import type { Runner } from "./runner.js"
 
@@ -9,10 +10,10 @@ export const CONNECTOR_KINDS = ["http", "sse", "stdio"] as const
 export type ConnectorKind = (typeof CONNECTOR_KINDS)[number]
 
 /**
- * `oauth`: the MCP OAuth flow (or a provider's own OAuth client, for Google); `token`: an API key or token sent as a
- * header (or, for a command, in an env var); `env`: a command's secret env vars only; `none`.
+ * `token`: an API key or token sent as a header (or, for a command, in an env var); `env`: a command's secret env vars
+ * only; `none`. A server that needs OAuth gets a token made outside Box Yard (docs/connectors.md › OAuth servers).
  */
-export const CONNECTOR_AUTHS = ["none", "oauth", "token", "env"] as const
+export const CONNECTOR_AUTHS = ["none", "token", "env"] as const
 export type ConnectorAuth = (typeof CONNECTOR_AUTHS)[number]
 
 /** The kinds of session a connector can reach. Side threads never get one: they're read-only. */
@@ -22,19 +23,12 @@ export type ConnectorSession = (typeof CONNECTOR_SESSIONS)[number]
 export const CONNECTOR_SESSION_LABEL: Record<ConnectorSession, string> = { coordinator: "Coordinator", captain: "Captains", agent: "Agents" }
 
 /**
- * `connected`: signed in (or needs no sign-in) and its last test or refresh worked; `needs_auth`: never signed in, or
- * the provider refused the refresh token, so Cody signs in again; `error`: the last test or refresh failed for another
- * reason (statusDetail says which); `untested`: saved, not tried yet.
+ * `connected`: its last test worked; `needs_auth`: it has no token yet, or the server turned its token down, so Cody
+ * saves a new one; `error`: the last test failed for another reason (statusDetail says which); `untested`: saved, not
+ * tried yet.
  */
 export const CONNECTOR_STATUSES = ["connected", "needs_auth", "error", "untested"] as const
 export type ConnectorStatus = (typeof CONNECTOR_STATUSES)[number]
-
-/**
- * Whose OAuth client signs in: `dynamic`, one Box Yard registers itself with the provider (RFC 7591, what MCP servers
- * offer); `desktop` or `web`, one Cody made at the provider (Google), whose kind decides the redirect address.
- */
-export const OAUTH_CLIENT_KINDS = ["dynamic", "desktop", "web"] as const
-export type OAuthClientKind = (typeof OAUTH_CLIENT_KINDS)[number]
 
 /** Who gets a connector. */
 export interface ConnectorScope {
@@ -50,41 +44,13 @@ export const DEFAULT_CONNECTOR_SCOPE: ConnectorScope = { sessions: ["coordinator
 
 /** A stored secret, as anyone but the server sees it. */
 export interface ConnectorSecretView {
-  /** `token`, `access_token`, `refresh_token`, `client_secret`, or `env:<NAME>`. */
+  /** `token`, or `env:<NAME>`. */
   name: string
   /** sha256, first 12 hex. */
   fingerprint: string
-  /** False when this server's secret key can't open it: it needs saving (or signing in) again. */
+  /** False when this server's secret key can't open it: it needs saving again. */
   readable: boolean
-  /** Epoch ms, for an access token. */
-  expiresAt: number | null
   savedAt: number
-}
-
-/** The OAuth side of a connector: configuration and state, never a token. */
-export interface ConnectorOAuth {
-  clientKind: OAuthClientKind
-  /** The client id: registered by Box Yard (dynamic) or Cody's own. Public. */
-  clientId: string | null
-  /** Cody's own client has a secret saved (Google's Desktop clients have one, though it isn't confidential). */
-  hasClientSecret: boolean
-  /** The authorization server: discovered from the MCP server, or the preset's (https://accounts.google.com). */
-  issuer: string | null
-  /** The host Cody signs in at, shown before he goes. */
-  signInHost: string | null
-  /** Scopes asked for; empty: what the server says it needs. */
-  scopes: string[]
-  /** Scopes the provider granted, when it said. */
-  grantedScopes: string[] | null
-  /** Extra authorization parameters (Google: access_type=offline, prompt=consent). */
-  authParams: Record<string, string>
-  /** Whether a refresh token is held, so it renews by itself. */
-  refreshable: boolean
-  /** When the access token runs out (epoch ms), if it does. */
-  expiresAt: number | null
-  /** The redirect address the last sign-in used. */
-  redirectUri: string | null
-  signedInAt: number | null
 }
 
 export interface ConnectorTool {
@@ -108,8 +74,6 @@ export interface Connector {
   name: string
   /** What Settings shows ("Gmail"). */
   label: string
-  /** The preset it was made from, if any (shared/connectorPresets.ts). */
-  preset: string | null
   kind: ConnectorKind
   url: string | null
   command: string | null
@@ -117,11 +81,10 @@ export interface Connector {
   /** A command's env vars that aren't secret. Secret ones are in `secrets` as env:<NAME>. */
   env: Record<string, string>
   auth: ConnectorAuth
-  /** The header a token (or OAuth access token) goes in, for a remote server. */
+  /** The header a token goes in, for a remote server. */
   header: { name: string; prefix: string }
-  /** The env var a token (or OAuth access token) goes in, for a command. */
+  /** The env var a token goes in, for a command. */
   tokenEnv: string | null
-  oauth: ConnectorOAuth | null
   secrets: ConnectorSecretView[]
   scope: ConnectorScope
   enabled: boolean
@@ -141,7 +104,6 @@ export interface Connector {
 export interface ConnectorInput {
   name?: string
   label?: string
-  preset?: string | null
   kind?: ConnectorKind
   url?: string | null
   command?: string | null
@@ -150,24 +112,8 @@ export interface ConnectorInput {
   auth?: ConnectorAuth
   header?: { name: string; prefix: string }
   tokenEnv?: string | null
-  oauth?: { clientKind?: OAuthClientKind; clientId?: string | null; issuer?: string | null; scopes?: string[]; authParams?: Record<string, string> } | null
   scope?: ConnectorScope
   enabled?: boolean
-}
-
-/** POST /api/connectors/:id/oauth/start. */
-export interface ConnectorSignIn {
-  /** Open it in a new tab: the provider's sign-in page. */
-  authorizeUrl: string
-  redirectUri: string
-  /**
-   * `redirect`: the provider sends the browser back to Box Yard, which finishes by itself. `paste`: the address it lands
-   * on won't load (a loopback address on another device); Cody pastes it into the dialog (POST …/oauth/complete).
-   */
-  mode: "redirect" | "paste"
-  signInHost: string
-  /** Why it's paste mode, for the dialog. */
-  note: string | null
 }
 
 /** A connector name: the MCP server name sessions see. Lowercase, starts with a letter, never Box Yard's own. */
@@ -176,6 +122,3 @@ export const RESERVED_CONNECTOR_NAMES = ["boxyard"] as const
 
 /** The env var name a connector's secret reaches a session in (the MCP config only names it: ${VAR}). */
 export const connectorVar = (name: string, part = "TOKEN") => `BOXYARD_CONNECTOR_${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_${part}`
-
-/** Where the OAuth provider sends the browser back to, under Box Yard's origin. */
-export const OAUTH_CALLBACK_PATH = "/api/connectors/oauth/callback"

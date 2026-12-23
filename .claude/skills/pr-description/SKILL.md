@@ -33,7 +33,7 @@ never "feat(tasks): add retention settings").
    `flowchart`, `sequenceDiagram` and `stateDiagram-v2` cover nearly every PR here; the templates
    show which fits which shape.
 4. **Categories a reader can scan.** Benefit groups (`🚀 Launch faster`, `🔔 Know when it's done`)
-   or change classes (✨ Feature · 🐛 Fix · 📝 Docs · 🧪 Tests · ♻️ Refactor) — one emoji per
+   or change classes (✨ Feature · 🐛 Fix · 📝 Docs · ♻️ Refactor) — one emoji per
    heading, never on the bullets. A fix files under the feature whose promise it keeps. Inside a section a bullet is a **bold hook** and a dash, then two to four indented sub-bullets of
    one fact each — the key or command in backticks, a setting in the `Settings › Sessions › done_sound`
    form, a behaviour — never a paragraph (2026-09-05: PR #30's first cut could not be glanced through).
@@ -42,7 +42,7 @@ never "feat(tasks): add retention settings").
    technical overview.
 5. **A technical overview section**, last before the notes, for the reviewer: the mechanism in a
    few sentences, the files that matter with a clause each, the rejected approach they would ask
-   about, the gate ("`npm run typecheck`, `npm run build` and `npm run test:fast` green on committed, stable HEAD"). Everything above it stays high level.
+   about, the gate ("`npm run typecheck` and `npm run build` green on committed, stable HEAD"). Everything above it stays high level.
 6. **A risk section**, directly above the technical overview: the author's own read of what merging
    could break, in the PR REVIEWER SKILL's order — 🔒 security and production-merge risk, ⚡ performance
    cost, 🧩 fit with the codebase's patterns — one table row each, rated Low / Medium / High with a
@@ -63,8 +63,8 @@ never "feat(tasks): add retention settings").
 
 Every fact comes from the diff and the commits; do not add a claim
 the code does not make. A gate that did not run is stated as such, never implied. Follow `AGENTS.md`: iterate with affected
-tests; commit, then run `npm run typecheck`, `npm run build` and `npm run test:fast` on stable HEAD.
-The Captain owns the daily full suite; `npm test` / `test:full` and `test:slow` are not merge gates.
+checks; commit, then run `npm run typecheck` and `npm run build` on stable HEAD. The repo commits no tests: a test
+written to verify the change is deleted before the commit, so a body never lists committed tests.
 
 ## The house style
 
@@ -98,14 +98,14 @@ comment (`<!-- … -->`) as you go.
 |---|---|---|
 | 01 | `01-benefit-groups.md` | the default — a feature PR with two to four things the user gets |
 | 02 | `02-before-after.md` | the change *replaces* something visible: a layout, a key, a status |
-| 03 | `03-category-table.md` | a mixed bag — features, fixes, docs and tests in one branch |
+| 03 | `03-category-table.md` | a mixed bag — features, fixes, docs and refactors in one branch |
 | 04 | `04-story.md` | one change with a strong why: problem → change → proof |
 | 05 | `05-release-note.md` | the PR is most of a release; groups mirror the RELEASE NOTES |
 | 06 | `06-user-journey.md` | the change is a sequence of things the user does and sees |
 | 07 | `07-collapsible.md` | a big diff whose detail would bury the summary — `<details>` per section |
 | 08 | `08-bug-fix.md` | an issue-driven fix: symptom, cause, fix, proof; closes an issue |
-| 09 | `09-scorecard.md` | numbers tell the story: perf, size, test count, a protocol bump |
-| 10 | `10-crate-map.md` | the change spans Box Yard areas; organise by server, shared types, web app, tests and docs |
+| 09 | `09-scorecard.md` | numbers tell the story: perf, size, a protocol bump |
+| 10 | `10-crate-map.md` | the change spans Box Yard areas; organise by server, shared types, web app and docs |
 
 Do not merge two templates into one body. If none fits, the closest one with a section renamed
 beats a new shape — the archive is easier to read when the PRs rhyme.

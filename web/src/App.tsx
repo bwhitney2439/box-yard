@@ -46,7 +46,7 @@ export function App() {
   useServerEvents(authed)
   // Every Captain's conversation, in memory after the first paint, so switching to one is instant.
   usePrefetchCaptains(authed)
-  // Settings, project settings and schedules load on demand; fetch them in the background so opening one is instant.
+  // Settings and project settings load on demand; fetch them in the background so opening one is instant.
   useWarmLazyParts(authed)
   // A task's conversation starts loading when a press, a resting hover or focus says it's about to open.
   useWarmTaskOnIntent(authed)
@@ -63,7 +63,7 @@ export function App() {
   const overlay = useOverlay()
   // The centre's Captain follows the task open beside it (lib/centreCaptain.ts).
   const captain = useCentreCaptain()
-  // A side question in the centre's chat (the Coordinator's, or the Captain's) shares the panels' slot, the newest
+  // A thread in the centre's chat (the Coordinator's, or the Captain's) shares the panels' slot, the newest
   // winning: a question opening closes the panels, and a panel opening closes a question left open in that chat.
   // Pinned panels never close on their own, so beside them the question gives way, and its toast can close them.
   const centreChat = captain ?? COORDINATOR_CHAT
@@ -83,7 +83,7 @@ export function App() {
         dismissOverlay()
         if (question) restoreThread(centreChat, question)
       }
-      toast.info("Pinned panels hold the side panel", "Close them to see the side question.", { action: { label: "Close panels", onClick: show } })
+      toast.info("Pinned panels hold the side panel", "Close them to see the thread.", { action: { label: "Close panels", onClick: show } })
     }
   }, [view, questionShown, centreChat])
 

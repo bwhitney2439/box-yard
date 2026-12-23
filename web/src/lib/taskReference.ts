@@ -134,7 +134,7 @@ export function targetName(key: string, data: { tasks?: readonly Task[]; project
     const title = data.tasks?.find((t) => t.id === id)?.title
     return title ? `task “${short(title)}”` : "task chat"
   }
-  if (kind === "thread") return "side thread"
+  if (kind === "thread") return "thread"
   if (kind === "new-task") return "New task"
   return "chat"
 }

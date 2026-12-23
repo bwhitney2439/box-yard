@@ -557,7 +557,7 @@ export function unlockVoice(announce = false) {
 
 if (browser) {
   // A tap or key press unlocks speech. A touch's pointerdown doesn't count (onActivation skips it): on
-  // a phone that's the pointerup/touchend/click. The speaker handles its own click: changing it at
+  // a phone that's the pointerup/touchend/click. A control marked data-voice-unlock handles its own click: changing it at
   // pointerup would turn that same tap into a mute before its click arrives.
   onActivation((e) => {
     if ((e.target as Element | null)?.closest?.("[data-voice-unlock]")) return
@@ -617,7 +617,7 @@ export function holdSpeech(held: boolean) {
   else q?.release()
 }
 
-/** The header's speaker button and shortcut: stop talking and turn voice off, or turn it back on. */
+/** The Coordinator ⋯ menu's voice row and the shortcut: stop talking and turn voice off, or turn it back on. */
 export function toggleVoice() {
   const on = getVoiceSettings().enabled
   stopSpeech()

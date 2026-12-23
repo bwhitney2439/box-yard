@@ -44,7 +44,7 @@ export function resolveOwnerClose(store: Pick<Store, "getTask" | "listTasks">, t
 
 /**
  * Called ONLY by the three authenticated owner chat POST routes, before queueing an agent turn. This is the authority
- * boundary: source labels, queued edits, forwarded messages, hooks, schedules and MCP calls must never invoke it.
+ * boundary: source labels, queued edits, forwarded messages, hooks and MCP calls must never invoke it.
  * No capability or approval string is exposed to a model, persisted for reuse, or inferred from chat history.
  */
 export async function closeFromOwnerChat(

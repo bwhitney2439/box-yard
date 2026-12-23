@@ -1,4 +1,4 @@
-// A task's PR at a glance (shared/prDetails.ts): the one signal the header's PR chip carries, and the PR sheet's lines
+// A task's PR at a glance (shared/prDetails.ts): the one signal the header's PR chip carries, and the task details' (ⓘ) lines
 // in words. Pure but for the hook, so it is unit tested.
 import { useQuery } from "@tanstack/react-query"
 import type { PrChecksState, PrDetails, PrDetailsAnswer, PrMergeState, PrReviewState } from "../../../shared/prDetails"

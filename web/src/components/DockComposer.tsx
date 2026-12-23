@@ -2,12 +2,10 @@
 // The line over it holds "Jump to latest" / "N new messages" (StickyScroll's JumpStore), so nothing floats over the
 // box. It floats over the list's bottom edge rather than taking a row of its own: it shows while the list is scrolled
 // up and hides at the bottom, and a row coming and going made the list shorter and taller each time, which moved what
-// was being read and bounced the view at the bottom. It hides while it has nothing to show, which is most of the time:
-// the chat's Pull requests sit in the box's own row of buttons, after the mic.
+// was being read and bounced the view at the bottom. It hides while it has nothing to show, which is most of the time.
 import { memo, type ComponentProps, type RefObject } from "react"
 import { ArrowDown } from "lucide-react"
 import { Composer, COMPOSER_FOOTER, type ComposerExtra, type ComposerHandle } from "./Composer"
-import { PullRequestsButton, PullRequestsMenuItem } from "./PullRequests"
 import { ComposerIcon } from "./ChatIcons"
 import { useJumpState, type JumpStore } from "./StickyScroll"
 import { cx } from "./ui"
@@ -33,8 +31,9 @@ export const DockComposer = memo(function DockComposer({
   panelRef,
   className,
   runTargetsProject,
-  pullRequests = false,
   stop = null,
+  cost = null,
+  runs = null,
 }: {
   jumpStore: JumpStore
   chat: ChatTarget
@@ -51,10 +50,12 @@ export const DockComposer = memo(function DockComposer({
   className?: string
   /** The chat's own box has the "@" list of where tasks run: the Coordinator's (null) or this project's Captain's. */
   runTargetsProject: string | null
-  /** The chat's Pull requests button, in the box's row of buttons after the mic. */
-  pullRequests?: boolean
   /** While its turn runs: the box's Stop (Composer `stop`). */
   stop?: ComponentProps<typeof Composer>["stop"]
+  /** Whose running cost the box's row shows (Composer `cost`). */
+  cost?: ComponentProps<typeof Composer>["cost"]
+  /** What the chat runs on, on the box's row (Composer `runs`). */
+  runs?: ComponentProps<typeof Composer>["runs"]
 }) {
   return (
     <>
@@ -82,10 +83,8 @@ export const DockComposer = memo(function DockComposer({
           runTargets
           runTargetsProject={runTargetsProject}
           stop={stop}
-          tools={pullRequests ? <PullRequestsButton /> : undefined}
-          toolsMenu={pullRequests ? <PullRequestsMenuItem /> : undefined}
-          // The PR count beside its icon makes it a little wider than a plain button.
-          toolSlots={1.25}
+          cost={cost}
+          runs={runs}
           className="relative"
         />
       </div>

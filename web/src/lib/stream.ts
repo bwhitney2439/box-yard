@@ -21,7 +21,7 @@ import { liveMessage, liveState } from "./liveQueries"
 import { afterBoot, alignWithBoot, takeEarlyStream } from "./boot"
 import { noteServerBuild } from "./appUpdate"
 import { applyTaskPatch, type TaskPatchEvent } from "../../../shared/taskPatch"
-import type { AppNotification, Artifact, BoxInfo, CaptainMessage, ChatMessage, Project, Schedule, ScheduleRun, Task, TaskMessage, QueuedMessage, UiEvent } from "../../../shared/types"
+import type { AppNotification, Artifact, BoxInfo, CaptainMessage, ChatMessage, Project, Task, TaskMessage, QueuedMessage, UiEvent } from "../../../shared/types"
 import type { StreamHello } from "../../../shared/boot"
 import type { RunPodStatus } from "../../../shared/runpod"
 import type { DockerStatus } from "../../../shared/docker"
@@ -246,7 +246,6 @@ export function useServerEvents(enabled: boolean): Connection {
           break
         case "project.deleted":
           qc.setQueryData<Project[]>(keys.projects, (list) => list?.filter((p) => p.id !== ev.projectId))
-          qc.setQueryData<Schedule[]>(keys.schedules, (list) => list?.filter((s) => s.projectId !== ev.projectId))
           // Its Captain was kept in memory (lib/captainPrefetch.ts).
           qc.removeQueries({ queryKey: keys.captainMessages(ev.projectId) })
           qc.removeQueries({ queryKey: keys.captain(ev.projectId) })
@@ -352,12 +351,6 @@ export function useServerEvents(enabled: boolean): Connection {
           announceSnapshot(job, qc.getQueryData<Project[]>(keys.projects)?.find((p) => p.id === job.projectId)?.name)
           break
         }
-        case "schedule":
-          qc.setQueryData<Schedule[]>(keys.schedules, (list) => (list ? upsert(list, ev.schedule) : list))
-          break
-        case "schedule.run":
-          qc.setQueryData<ScheduleRun[]>(keys.scheduleRuns, (list) => (list ? upsert(list, ev.run, true) : list))
-          break
         case "owner.question":
           applyOwnerQuestion(qc, ev.question)
           break
@@ -366,9 +359,6 @@ export function useServerEvents(enabled: boolean): Connection {
           break
         case "notifications.read":
           qc.setQueryData<AppNotification[]>(keys.notifications, (list) => applyRead(list, ev.ids, ev.readAt))
-          break
-        case "schedule.deleted":
-          qc.setQueryData<Schedule[]>(keys.schedules, (list) => list?.filter((s) => s.id !== ev.scheduleId))
           break
         case "hook":
         case "hook.deleted":

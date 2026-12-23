@@ -1,5 +1,5 @@
 import { Check, Clock, CloudOff, WifiOff } from "lucide-react"
-import { reconnectNow, useConnection } from "../lib/connection"
+import { useConnection } from "../lib/connection"
 import { LineIcon, TAP_AREA, cx } from "./ui"
 
 const ACTION = cx(
@@ -12,7 +12,7 @@ const ACTION = cx(
  * "You're offline", with Retry, then "Reconnected" for a moment. A message sent meanwhile (`held`) stays in the box and
  * goes once the stream is back; the line says so, with Send now (try anyway) and Cancel (it stays as a draft).
  */
-export function ConnectionLine({ held, onSendNow, onCancel }: { held: boolean; onSendNow: () => void; onCancel: () => void }) {
+export function ConnectionLine({ held, onSendNow, onCancel, onRetry }: { held: boolean; onSendNow: () => void; onCancel: () => void; onRetry: () => void }) {
   const { view } = useConnection()
   if (!held && !view) return null
   if (!held && view === "back")
@@ -43,7 +43,7 @@ export function ConnectionLine({ held, onSendNow, onCancel }: { held: boolean; o
             </button>
           </>
         ) : (
-          <button type="button" className={ACTION} onClick={reconnectNow}>
+          <button type="button" className={ACTION} onClick={onRetry}>
             Retry
           </button>
         )}

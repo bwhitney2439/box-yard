@@ -1,4 +1,4 @@
-<!-- 09 · Scorecard — numbers tell the story: perf, size, test count, a protocol bump.
+<!-- 09 · Scorecard — numbers tell the story: perf, size, a protocol bump.
      Every number in the table comes from a command you ran on both sides; say which command. -->
 
 <One sentence: what got faster, smaller or safer, with the headline number.>
@@ -11,7 +11,6 @@
 |---|---|---|---|---|
 | <Startup to first frame> | <1.8 s> | <0.4 s> | **−78 %** | `<command>` |
 | <Idle RSS, server> | <610 MB> | <90 MB> | **−85 %** | `ps -o rss` |
-| Tests | <631> | <687> | +56 | `npm test` |
 | Lines (net) | | | <+846 −346> | `git diff --stat origin/main` |
 | schema/config change | <31> | <32> | +1 | `shared/types.ts` |
 
@@ -69,7 +68,7 @@ flowchart LR
 - **Mechanism.** <Three or four sentences: what was cached, skipped, batched or moved, and who owns it now.>
 - **Files.** `server/<file>.ts or web/src/<file>.tsx` — <clause>; `server/<file>.ts or web/src/<file>.tsx` — <clause>.
 - **How the numbers were taken.** <Machine, build profile, the exact command, how many runs.>
-- **Gate.** <`npm run typecheck`, `npm run build` and `npm run test:fast` green on committed, stable HEAD; or what did not run and why.>
+- **Gate.** <`npm run typecheck` and `npm run build` green on committed, stable HEAD; or what did not run and why.>
 
 ## 📝 Notes <a id="notes"></a>
 

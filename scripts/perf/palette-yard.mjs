@@ -69,7 +69,6 @@ export function paletteYard({ projects = 300, tasks = 5000, artifacts = 1000, no
       turnCount: 1 + Math.floor(r() * 30),
       pendingCount: 0,
       lastArchivedAt: null,
-      scheduleId: null,
       outcome: null,
       contextTokens: null,
       contextWindow: null,

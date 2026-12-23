@@ -2,8 +2,8 @@
 // `@docker`, `@gpu` (the Default GPU cloud), `@gpu:<cloud>`, `@gpu:<cloud>:<gpu>`, an SSH machine by name,
 // `@label:<label>`); "!" picks the agent CLI (harness) they run on
 // (`!claude`, `!codex`, `!cursor`). Both lists are built from the server's real runners, machines and CLIs (GET /api/run-targets
-// and /api/harness-targets, server/runTargets.ts), never hard-coded, and the composer's Where and Harness buttons
-// pick from the same lists. A pick goes with the message as meta.runsOn / meta.agent (a RunTargetPick), the turn's
+// and /api/harness-targets, server/runTargets.ts), never hard-coded, and the composer's Where button picks from the
+// same list. A pick goes with the message as meta.runsOn / meta.agent (a RunTargetPick), the turn's
 // prompt says so, and the task tools take it as their runs_on / agent for that turn (server/mcp.ts). A runs_on pick's
 // `value` is a runs_on as the task tools take it (resolveRunsOn); an agent pick's is "claude", "codex" or "cursor".
 // In the Coordinator's chat only, "%" picks the project the message is about (`%box-yard`): it goes as meta.project and
@@ -14,7 +14,7 @@
 
 import { normalizeLabel, THIS_COMPUTER, type MachineState } from "./machines.js"
 import { RUNNER_LABEL, type Runner } from "./runner.js"
-import { AGENT_CLI_LABEL, AGENT_CLIS, cliForModel, CODEX_MODEL_SUGGESTIONS, isAgentCli, type AgentCli } from "./agentCli.js"
+import { AGENT_CLI_LABEL, AGENT_CLIS, cliForModel, isAgentCli, type AgentCli } from "./agentCli.js"
 import { GPU_PROVIDER_LABEL, GPU_PROVIDERS, type GpuProvider } from "./gpu.js"
 import { gpuChoices, gpuTypesWords } from "./gpuCatalog.js"
 import { BOX_SIZE_ORDER, BOX_SIZE_SPECS, sizeSpecLine } from "./boxSizes.js"
@@ -100,6 +100,8 @@ export interface RunTargetSources {
    * settings name). Without it, "@gpu" is one row.
    */
   gpu?: { default: GpuProvider; problems: Record<GpuProvider, string | null>; types: Record<GpuProvider, readonly string[]> }
+  /** A runner the owner hasn't added (Settings › Plugins): its rows are left out, not greyed. */
+  hidden?: (runner: Runner) => boolean
 }
 
 const HIDDEN_WHEN_UNAVAILABLE: Runner[] = ["docker", "gpu"]
@@ -119,9 +121,10 @@ export function buildRunTargets(s: RunTargetSources): RunTarget[] {
   const blocked = (runner: Runner, problem: string | null) => problem ?? s.identityProblem?.(runner) ?? null
   const sshProblem = s.machines.length ? null : "no SSH machine is set up (Settings › Machines)"
   const local = s.localLabel
+  const shown = (runner: Runner) => !s.hidden?.(runner)
   if (local) {
     const has = s.machines.some((m) => m.labels.includes(local) || normalizeLabel(m.name) === local)
-    out.push({
+    if (shown("ssh")) out.push({
       token: "local",
       value: "local",
       kind: "runner",
@@ -129,12 +132,12 @@ export function buildRunTargets(s: RunTargetSources): RunTarget[] {
       detail: "What Local means in Settings › Machines",
       disabled: blocked("ssh", has ? null : `no SSH machine has the label ${local}`),
     })
-    out.push({ token: "this-computer", value: THIS_COMPUTER, kind: "runner", label: "This computer", detail: "Box Yard's own computer", disabled: blocked("local", s.problems.local) })
-  } else {
+    if (shown("local")) out.push({ token: "this-computer", value: THIS_COMPUTER, kind: "runner", label: "This computer", detail: "Box Yard's own computer", disabled: blocked("local", s.problems.local) })
+  } else if (shown("local")) {
     out.push({ token: "local", value: "local", kind: "runner", label: "This computer", detail: "Box Yard's own computer", disabled: blocked("local", s.problems.local) })
   }
-  out.push({ token: "box", value: "box", kind: "runner", label: "Upstash box", detail: "A cloud sandbox", disabled: blocked("box", s.problems.box), defaultLabel: "Default size" })
-  out.push(...BOX_SIZE_ORDER.map((size): RunTarget => ({ token: `box:${size}`, aliases: [`box-${size}`], value: `box:${size}`, kind: "runner", label: `Upstash ${BOX_SIZE_SPECS[size].label}`, detail: sizeSpecLine(size), disabled: blocked("box", s.problems.box), under: "box" })))
+  if (shown("box")) out.push({ token: "box", value: "box", kind: "runner", label: "Upstash box", detail: "A cloud sandbox", disabled: blocked("box", s.problems.box), defaultLabel: "Default size" })
+  if (shown("box")) out.push(...BOX_SIZE_ORDER.map((size): RunTarget => ({ token: `box:${size}`, aliases: [`box-${size}`], value: `box:${size}`, kind: "runner", label: `Upstash ${BOX_SIZE_SPECS[size].label}`, detail: sizeSpecLine(size), disabled: blocked("box", s.problems.box), under: "box" })))
   for (const runner of ["docker", "gpu"] as const) {
     const problem = s.gpu && runner === "gpu" ? s.gpu.problems[s.gpu.default] : s.problems[runner]
     if (problem && HIDDEN_WHEN_UNAVAILABLE.includes(runner)) continue
@@ -158,6 +161,7 @@ export function buildRunTargets(s: RunTargetSources): RunTarget[] {
     }))
   }
   const taken = new Set(out.flatMap((t) => [t.token, ...(t.aliases ?? [])]))
+  if (!shown("ssh")) return out
   for (const m of [...s.machines].sort((a, b) => a.name.localeCompare(b.name))) {
     const name = normalizeLabel(m.name)
     if (!name) continue
@@ -227,7 +231,7 @@ export interface HarnessSources {
 /** Model names each harness takes, for its second line in the "!" list. */
 export const HARNESS_MODELS: Record<AgentCli, string> = {
   claude: "opus · sonnet · haiku",
-  codex: CODEX_MODEL_SUGGESTIONS.slice(0, 2).join(" · "),
+  codex: "Settings default or a Codex model",
   cursor: "auto · composer · any lab's",
   opencode: "provider/model · optional #variant",
 }
@@ -400,7 +404,7 @@ export interface MessagePicks {
 }
 
 // "use Codex", "with cursor", "run it on Claude Code": words that ask for a harness by name.
-const HARNESS_WORDS = /\b(?:use|using|with|via|on|(?:run|runs|running)(?:\s+(?:it|them))?|switch(?:ed)?\s+to)\s+(?:the\s+)?(claude|codex|cursor|opencode)\b/gi
+const HARNESS_WORDS = /\b(?:use|using|with|via|on|(?:run|runs|running)(?:\s+(?:it|them))?|switch(?:ed)?\s+to)\s+(?:the\s+)?(claude|codex|cursor|opencode|(?:latest\s+)?sol)\b/gi
 // A model id with a version in it ("gpt-6.1-sol", "claude-opus-5-5", "o3"): it names the CLI that runs it.
 const MODEL_WORD = /(?<![\w.-])[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*(?![\w-])/gi
 
@@ -412,7 +416,10 @@ export function harnessesInWords(text: string, placed: Pick<PlacedPick, "start" 
   let plain = text
   for (const p of placed) plain = plain.slice(0, p.start) + " ".repeat(p.end - p.start) + plain.slice(p.end)
   const out = new Set<AgentCli>()
-  for (const m of plain.matchAll(HARNESS_WORDS)) out.add(m[1]!.toLowerCase() as AgentCli)
+  for (const m of plain.matchAll(HARNESS_WORDS)) {
+    const harness = m[1]!.toLowerCase()
+    out.add(harness.endsWith("sol") ? "codex" : harness as AgentCli)
+  }
   // A provider prefix changes who runs gpt/Claude/etc. Don't mistake its bare model suffix for another harness.
   // Ordinary repo/file paths don't themselves name a harness.
   plain = plain.replace(/(?<![\w/.:~-])[A-Za-z0-9_.-]+\/[A-Za-z0-9][^\s,;!?()<>`"'#]*(?:#[A-Za-z0-9_.-]+)?/g, (id) => {

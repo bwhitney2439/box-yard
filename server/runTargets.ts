@@ -29,6 +29,8 @@ export interface RunTargetDeps {
   harnessProblem?: (cli: AgentCli, runner: Runner, projectId: string | null) => Promise<string | null>
   /** Where a message's tasks run when it picks nowhere: the project's Runs on, or the setup's default runner. */
   defaultRunner?: (projectId: string | null) => Runner
+  /** A runner the owner hasn't added (Settings › Plugins): left out of the "@" list. */
+  hidden?: (runner: Runner) => boolean
   /** Shared Settings defaults and installed model catalogs for the harness's optional model/effort submenu. */
   harnessModels?: (cli: AgentCli) => Promise<HarnessPickSources>
 }
@@ -45,6 +47,7 @@ export async function listRunTargets(d: RunTargetDeps, projectId?: string | null
     problems: { local: local!, box: box!, docker: docker!, gpu: gpu! },
     machines,
     localLabel: settings.localLabel,
+    hidden: d.hidden,
     identityProblem: projectId && d.identityProblem ? (runner) => d.identityProblem!(projectId, runner) : undefined,
     ...(d.gpu && clouds
       ? {

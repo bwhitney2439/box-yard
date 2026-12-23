@@ -65,7 +65,7 @@ export interface TurnTiming extends TurnClockReading {
   sessionId: string | null
   model: string | null
   effort: string | null
-  /** What started it: cody, coordinator, agent, hook, updates, schedule, system. */
+  /** What started it: cody, coordinator, agent, hook, updates, system (schedule on old rows). */
   trigger: string | null
   resumed: boolean
   /** When it was asked for: the oldest message or update it answers. */

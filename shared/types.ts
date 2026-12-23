@@ -190,6 +190,21 @@ export interface WaitFor {
 export type WaitFix = "raise-cloud-limit" | "cloud-settings" | "allow-boxes" | "box-settings"
 export const WAIT_FIXES: readonly WaitFix[] = ["raise-cloud-limit", "cloud-settings", "allow-boxes", "box-settings"]
 
+/** Task.turnModel: the model and effort a task's agent runs on (shared/modelName.ts names them). */
+export interface TaskModel {
+  /** A model id, alias or harness label; null when the harness picks its own and hasn't said which. */
+  model: string | null
+  effort: Effort | null
+  /**
+   * "ran": the CLI named the model its latest turn runs on (Claude's init line, Codex's thread, Cursor's init);
+   * "asked": what that turn asked for, as the CLI didn't say; "next": no turn yet, what the first will ask for
+   * (the task's pins, else routing, else Settings).
+   */
+  from: "ran" | "asked" | "next"
+  /** What the turn asked for (the task's pin, routing's or Settings' model): an alias like "opus" when the CLI ran it as an id. */
+  asked: string | null
+}
+
 export interface Task {
   id: string
   projectId: string
@@ -237,8 +252,6 @@ export interface Task {
   /** Changes whenever the queued messages do (added, edited, cancelled, being delivered); "" when none. */
   queueRev?: string
   lastArchivedAt: number | null
-  /** Set when a schedule started this task. */
-  scheduleId: string | null
   /** Who started it (TaskRow.source): cody, orchestrator, captain:<project>, hook:<id>, agent:<task>, system. */
   startedBy?: string | null
   /** "noop" when the agent reported a run that found nothing to do and the server accepted it (shared/quiet.ts). */
@@ -256,11 +269,16 @@ export interface Task {
   model: string | null
   /** Effort currently selected for subsequent turns, when routing or the orchestrator overrode the global effort. */
   effort: Effort | null
+  /**
+   * The model and effort its agent runs on, for its details: its latest turn's (the model as the CLI named it once it
+   * started, else what the turn asked for), or before its first turn what that will ask for. Null when none is known.
+   */
+  turnModel?: TaskModel | null
   /** Claude Code cost recorded for this task's turns. */
   claudeCostUsd: number
   /** Claude Code tokens recorded for this task's turns. */
   claudeTokens: number
-  /** Routing rule name or id that picked the current model/effort, if any. */
+  /** Short label for what picked the task's explicit model/effort (e.g. an owner request), if any. */
   routingRule: string | null
   /** Short explanation of why that route was picked. */
   routingReason: string | null
@@ -301,7 +319,7 @@ export interface Task {
   rootTaskId?: string | null
   /** How deep in its tree: 0 at the top, 1 a child, 2 a grandchild. */
   subtaskDepth?: number
-  /** Runs where its parent runs and shares its parent's slot (spawn_subtasks' runs_on "same"). */
+  /** Runs where its parent runs (spawn_subtasks' runs_on "same"): in its parent's slot on a box, in a Local agents slot of its own on this computer. */
   withParent?: boolean
   /**
    * The owner's place for it among its siblings in the sidebar (PUT /api/projects/:id/tasks/order): lower is higher
@@ -343,61 +361,6 @@ export interface MergeRequest {
   deliveredAt: number | null
   /** Who asked, when it wasn't the owner's Merge button: a hook, as `hook "On PR ready → merge"`. */
   requestedBy?: string | null
-}
-
-/** What to do when runs were missed (the server was down or its box was paused). */
-export type CatchUp = "once" | "skip"
-
-/** Where a schedule's runs go: a fresh task in a project, or a message to the orchestrator chat. */
-export type ScheduleTarget = "project" | "orchestrator"
-
-export type ScheduleRunStatus = "queued" | "running" | "done" | "failed"
-
-/** One run of an orchestrator schedule. (Project schedule runs are ordinary tasks.) */
-export interface ScheduleRun {
-  id: string
-  scheduleId: string
-  status: ScheduleRunStatus
-  reason: "scheduled" | "manual" | "catch-up"
-  /** The text injected into the chat, e.g. "[Scheduled: Morning digest] ...". */
-  prompt: string
-  dueAt: number
-  /** The chat message this run injected, once delivered. */
-  chatMessageId: string | null
-  error: string | null
-  createdAt: number
-  startedAt: number | null
-  finishedAt: number | null
-}
-
-export interface Schedule {
-  id: string
-  target: ScheduleTarget
-  /** Null for orchestrator schedules. */
-  projectId: string | null
-  /** Project runs use this runner; null follows the project. "local" is this computer. */
-  runsOn: Runner | null
-  name: string
-  /** 5-field cron expression or a macro like @daily. */
-  cron: string
-  /** IANA time zone the cron is read in, e.g. America/New_York. */
-  timezone: string
-  /** What the agent is asked to do on every run. */
-  prompt: string
-  enabled: boolean
-  catchUp: CatchUp
-  /** Start a run even when the previous run is still going. */
-  allowOverlap: boolean
-  nextRunAt: number | null
-  lastRunAt: number | null
-  lastTaskId: string | null
-  /** Why the last due run did not start a task, if it didn't. */
-  lastSkipReason: string | null
-  runCount: number
-  /** QStash schedule id when QStash triggers this schedule. */
-  qstashId: string | null
-  createdAt: number
-  updatedAt: number
 }
 
 /** A file Cody attached to a message. `path` is the file on the server's disk (chat messages only). */
@@ -512,6 +475,38 @@ export interface SideThread {
    * there can go to its agent (shared/threadRoutes.ts). null on any other thread.
    */
   taskId?: string | null
+  /** Its own harness, model and effort, picked in its box: null follows its chat (and Settings › Quick questions). */
+  harness?: ManagerCli | null
+  model?: string | null
+  effort?: Effort | null
+  /** What its next turn runs on, with those picks and the defaults resolved. */
+  runs?: ThreadRuns
+  /** The start of Cody's first message in it: its name where it has no quote (a task's thread from the box). */
+  title?: string
+}
+
+/** A thread's harness, model (null: the CLI's own default) and effort, as its next turn runs. */
+export interface ThreadRuns {
+  harness: ManagerCli
+  model: string | null
+  effort: string
+}
+
+/** A thread's own picks; null (or left out) follows its chat. */
+export interface ThreadPicks {
+  harness?: ManagerCli | null
+  model?: string | null
+  effort?: Effort | null
+}
+
+/**
+ * What the Coordinator's or a Captain's own chat runs on (server/chatRuns.ts): its picks in the chat (null: Settings'),
+ * what its next turn runs on with them, and what it would with none (Settings › Coordinator).
+ */
+export interface ChatRuns {
+  picks: ThreadPicks
+  runs: ThreadRuns
+  defaults: ThreadRuns
 }
 
 export type SideThreadKind = "ask" | "reply" | "task"
@@ -528,10 +523,9 @@ export interface SideThreadMessage {
 }
 
 /**
- * Who sent a Captain a message: Cody from the Captain tab, the Coordinator (send_to_captain/ask_captain), a schedule,
- * a hook, or an agent in the project (message_captain; meta has taskId, taskTitle and waitSeconds).
+ * Who sent a Captain a message: Cody from the Captain tab, the Coordinator (send_to_captain/ask_captain), a hook, or an agent in the project (message_captain; meta has taskId, taskTitle and waitSeconds).
  */
-export type CaptainSource = "cody" | "coordinator" | "schedule" | "hook" | "agent"
+export type CaptainSource = "cody" | "coordinator" | "hook" | "agent"
 
 /** The Captain-tool fields the Coordinator chat keeps on a send_to_captain/ask_captain/wait_for_captain tool line (meta.captain). */
 export interface CaptainToolResult {
@@ -677,8 +671,6 @@ export interface Health {
   problems: string[]
   pool: { maxBoxes: number; slotsPerBox: number; maxAgents: number; maxResidentPerBox: number; boxIdleDeleteMinutes: number }
   orchestratorBusy: boolean
-  /** How schedules are triggered: the server's own timer, or QStash plus the timer. */
-  scheduler: "local" | "qstash"
   /** The build this server runs: its git commit (null when it isn't a checkout) and when the process started. */
   build: { commit: string | null; commitDate: string | null; startedAt: number }
 }
@@ -731,7 +723,7 @@ export type UiEvent =
   | { type: "identities"; identities: Identity[] }
   /** A run reported a login's subscription limits (GET /api/limits): new figures, a reset time or a state. */
   | { type: "limits" }
-  /** Settings › Connectors changed: a connector, its status, or its secrets' fingerprints (never a value). */
+  /** Settings › MCP servers changed: a connector, its status, or its secrets' fingerprints (never a value). */
   | { type: "connectors"; connectors: Connector[] }
   /** Settings › Credentials › More logins changed: a login, its state or last test (label and last 4 only, never a value). */
   | { type: "logins"; logins: AgentLogin[] }
@@ -743,9 +735,6 @@ export type UiEvent =
   | { type: "project.snapshot"; job: SnapshotJob }
   /** A new box history row (server/boxHistory.ts). */
   | { type: "box.event"; event: BoxEvent }
-  | { type: "schedule"; schedule: Schedule }
-  | { type: "schedule.run"; run: ScheduleRun }
-  | { type: "schedule.deleted"; scheduleId: string }
   | { type: "notification"; notification: AppNotification }
   | { type: "notifications.read"; ids: string[]; readAt: number }
   | { type: "hook"; hook: Hook }
@@ -817,18 +806,6 @@ export const SIZE_DEFAULTS: Record<WorkerSize, { slotsPerBox: number; maxResiden
   large: { slotsPerBox: 4, maxResidentPerBox: 18 },
 }
 
-/**
- * Relay-only Coordinator turns (woken by task updates and Captain replies, with no message from Cody) on another
- * model or effort. Off by default: a different model or effort can't read the turn before's prompt cache, so each
- * relay turn writes the whole context again (cheap and quick on a small model, slow on a big one).
- */
-export interface RelayModel {
-  enabled: boolean
-  model: string
-  effort: Effort
-}
-export const DEFAULT_RELAY_MODEL: RelayModel = { enabled: false, model: "claude-haiku-5-5", effort: "low" }
-
 /** Settings › Coordinator › Quick questions effort: a level, or "" for the effort of the chat the question is in. */
 export type QuickQuestionEffort = (typeof EFFORTS)[number] | ""
 
@@ -895,8 +872,6 @@ export interface Settings {
   orchestratorEffort: Effort
   /** Compacts between turns once usage passes the threshold; writes a log file first. */
   orchestratorAutoCompact: AutoCompact
-  /** A lighter model or effort for the Coordinator's relay-only turns (task updates, no message from Cody); off by default. */
-  orchestratorRelay: RelayModel
   /** The CLI every project's Captain runs on. */
   captainCli: ManagerCli
   /** Model for the per-project Captains, separate from the Coordinator's. */
@@ -944,8 +919,6 @@ export interface Settings {
   agentOpencodeModel: string
   agentCursorModel: string
   agentEffort: AgentEffort
-  /** YAML routing rules the orchestrator uses to choose per-task/per-turn model and effort. */
-  agentRoutingConfig: string
   /** When enabled, passed to the CLI as --autocompact; otherwise the CLI's own default applies. */
   agentAutoCompact: AutoCompact
   /** Upstash Box size used for new worker boxes (a project's preferred size wins). */
@@ -1256,15 +1229,15 @@ export interface UsageReport {
   period?: UsagePeriodReport
 }
 
-/** Where spend goes. Agents are task turns that no schedule started; schedule runs are the rest. */
-export type UsageCategory = "coordinator" | "captains" | "agents" | "schedules" | "boxes"
-export const USAGE_CATEGORIES: UsageCategory[] = ["coordinator", "captains", "agents", "schedules", "boxes"]
+/** Where spend goes: the Coordinator, the Captains, task agents and boxes. */
+export type UsageCategory = "coordinator" | "captains" | "agents" | "boxes"
+export const USAGE_CATEGORIES: UsageCategory[] = ["coordinator", "captains", "agents", "boxes"]
 
 /** One line of a breakdown table. Every breakdown's rows sum to the period total. */
 export interface UsageBreakdownRow {
   key: string
   label: string
-  /** Second line, e.g. a task's project or a schedule's run count. */
+  /** Second line, e.g. a task's project or the agents' task count. */
   detail?: string | null
   href?: string | null
   /** Set on rows that aren't the breakdown's own kind (Boxes in "By model", the Coordinator in "By project"). */
@@ -1274,7 +1247,7 @@ export interface UsageBreakdownRow {
   turns: number
   tokens: number
   costUsd: number
-  /** Schedule runs: tasks the schedule started in the period. */
+  /** Agents: tasks that ran in the period. */
   runs?: number
   children?: UsageBreakdownRow[]
 }
@@ -1392,6 +1365,8 @@ export interface OrchestratorState {
   lastCompaction: CompactionInfo | null
   compactionsDir: string
   error: string | null
+  /** What its chat runs on (its own picks over Settings). */
+  runs?: ChatRuns
 }
 
 export interface CaptainState {
@@ -1407,6 +1382,8 @@ export interface CaptainState {
   autoTurns?: number
   /** Set while the loop guard holds back automatic wake-ups; queued updates go out when it ends. */
   throttledUntil?: number | null
+  /** What its chat runs on (its own picks over Settings). */
+  runs?: ChatRuns
 }
 
 export interface CaptainCompaction extends CompactionInfo {

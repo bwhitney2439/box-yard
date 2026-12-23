@@ -2,6 +2,7 @@
 // a draft that the dialog's Save writes, including Add, Delete and Import from this computer; Test and the detection
 // itself only read. Tokens and keys go in through write-only fields and never come back: the cards show fingerprints.
 import { createContext, useContext, useState, type InputHTMLAttributes, type ReactNode } from "react"
+import { useRunners } from "../lib/plugins"
 import { Check, Fingerprint, KeyRound, Laptop, Pencil, Play, Plus, ScanSearch, Trash2, Undo2, X } from "lucide-react"
 import { ApiError } from "../lib/api"
 import { identityApi, useDetectIdentities, useIdentities, useProjects, useSetup, useTestIdentity } from "../lib/queries"
@@ -418,6 +419,8 @@ function IdentityForm({ fid, identity: i, edit, onEdit, problems }: { problems: 
   const author = edit.author !== undefined ? edit.author : i?.author ? { name: i.author.name, email: i.author.email } : null
   const runners = edit.runners !== undefined ? edit.runners : (i?.runners ?? null)
   const ticked = (r: Runner) => runners === null || runners.includes(r)
+  // Only the runners the owner added (Settings › Plugins); the others keep what they were.
+  const shownRunners = useRunners()
   const signs = edit.signing !== undefined ? edit.signing !== null : Boolean(i?.signing)
   const openSettings = useOpenSettings()
 
@@ -461,7 +464,7 @@ function IdentityForm({ fid, identity: i, edit, onEdit, problems }: { problems: 
       </FormField>
       <FormField id={fid("runners")} label="Runs on" hint="Where its projects may run. A key only this computer's SSH agent holds signs only here.">
         <IdentityControl fid={fid} field="runners">{(check) => <div {...check} role="group" aria-label="Runs on" tabIndex={-1} className="flex flex-wrap gap-x-4 gap-y-1">
-          {RUNNERS.map((r) => (
+          {shownRunners.map((r) => (
             <label key={r} className="flex min-h-11 items-center gap-2 text-sm text-zinc-300">
               <input
                 type="checkbox"

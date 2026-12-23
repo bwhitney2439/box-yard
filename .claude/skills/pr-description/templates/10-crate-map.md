@@ -38,14 +38,12 @@ flowchart LR
     web["web app"]
     runner["runner"]
     scripts["scripts / yard CLI"]
-    tests["tests"]
   end
   web -->|"REST + SSE"| server
   server --> shared
   web --> shared
   server --> runner
   scripts --> server
-  tests --> server
   classDef changed fill:#fde68a,stroke:#b45309,color:#111
   class shared,server,web changed
 ```
@@ -88,7 +86,7 @@ flowchart LR
 - **web app.** `web/src/<file>.tsx` — <clause>.
 - **runner/scripts.** `runner/<file>.mjs` or `scripts/<file>.ts` — <clause>.
 - **Not done.** <The approach rejected and why.>
-- **Gate.** <`npm run typecheck`, `npm run build` and `npm run test:fast` green on committed, stable HEAD; or what did not run and why.>
+- **Gate.** <`npm run typecheck` and `npm run build` green on committed, stable HEAD; or what did not run and why.>
 
 ## 📝 Notes <a id="notes"></a>
 

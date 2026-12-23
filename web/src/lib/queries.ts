@@ -13,11 +13,12 @@ import { withOwner } from "../../../shared/owner"
 import { BUILTIN_MODELS, type ClaudeModel, type ModelCatalog } from "../../../shared/models"
 import { DEFAULT_IDENTITY_ID, type Identity, type IdentityCheckResult, type IdentityDetection, type IdentityInput, type IdentitySigningInput, type IdentityClaudeKind } from "../../../shared/identities"
 import type { CaptainIconId } from "../../../shared/captainIcons"
-import type { Connector, ConnectorInput, ConnectorSignIn } from "../../../shared/connectors"
+import type { Connector, ConnectorInput } from "../../../shared/connectors"
 import type { TtsInfo } from "../../../shared/tts"
 import type { UpdateStatus } from "../../../shared/selfUpdate"
 import type { LimitsReport } from "../../../shared/loginLimits"
 import type { CredentialKey, CredentialTest, CredentialsPatch, RecentRepos, SetupStatus } from "../../../shared/setup"
+import type { PluginId, PluginState } from "../../../shared/plugins"
 import type { AgentLogin, AgentLoginInput, LoginHarness } from "../../../shared/agentLogins"
 import type { RunPodGpuOption, RunPodImageBuild, RunPodStatus } from "../../../shared/runpod"
 import type { VastGpuOption, VastStatus } from "../../../shared/vast"
@@ -27,13 +28,14 @@ import { GPU_POD_NOUN, gpuBoxProvider } from "../../../shared/gpu"
 import type { DockerImageBuild, DockerStatus, ProjectDocker } from "../../../shared/docker"
 import type { MachineSettings, MachineStatus, MachinesStatus } from "../../../shared/machines"
 import type { DefaultProvider, Runner } from "../../../shared/runner"
-import { AGENT_CLI_LABEL, DEFAULT_AGENT_CLI, canSteer, type AgentCli, type CursorModelList } from "../../../shared/agentCli"
+import { AGENT_CLI_LABEL, DEFAULT_AGENT_CLI, canSteer, type AgentCli, type CodexModelCatalog, type CursorModelList } from "../../../shared/agentCli"
 import type { TaskContinuation } from "../../../shared/taskContinuation"
 import type { ProjectColor } from "../../../shared/projectColors"
 import { setTtsInfo } from "./tts"
 import { settleOptimistic } from "./queued"
 import { playSendSound } from "./sendSound"
-import { prNumber } from "./prState"
+import { prNewCommentsOf, prNumber } from "./prState"
+import { isPrHistory, taskPullRequests } from "./taskPullRequests"
 import { fetchLiveState, fetchLog, liveMessage } from "./liveQueries"
 import { reconcileTaskQueue, submissionId, taskMustWait, taskSubmissionWait } from "./taskSubmissions"
 import type {
@@ -49,6 +51,8 @@ import type {
   CaptainMessage,
   CaptainState,
   ChatMessage,
+  ChatRuns,
+  ThreadPicks,
   CoordinatorEnvInfo,
   Effort,
   Health,
@@ -58,10 +62,6 @@ import type {
   Project,
   QueuedMessage,
   SteerDelivery,
-  Schedule,
-  ScheduleRun,
-  ScheduleTarget,
-  CatchUp,
   Task,
   TaskCompactionRecord,
   TaskMessage,
@@ -84,9 +84,6 @@ export const keys = {
   chatBusy: ["chat-busy"] as const,
   artifacts: ["artifacts"] as const,
   boxes: ["boxes"] as const,
-  /** Prefix of every box history query; a box.event invalidates them all. */
-  schedules: ["schedules"] as const,
-  scheduleRuns: ["schedule-runs"] as const,
   taskCompactions: (id: string) => ["task-compactions", id] as const,
   settings: ["settings"] as const,
   orchestrator: ["orchestrator"] as const,
@@ -120,6 +117,7 @@ export const keys = {
   setupRepos: ["setup-repos"] as const,
   /** Cursor's models as its CLI lists them on the server (GET /api/cursor/models), for Settings › Box agents. */
   cursorModels: ["cursor-models"] as const,
+  codexModels: ["codex-models"] as const,
   notifications: ["notifications"] as const,
   usage: ["usage"] as const,
   /** Each login's subscription limits (GET /api/limits); the "limits" event refetches it. */
@@ -134,7 +132,7 @@ export const keys = {
   /** A project's note suggestions from agents: "pending", or "all" for the resolved ones too. */
   /** A project's snapshot and its running or last snapshot job. */
   identities: ["identities"] as const,
-  /** External MCP connectors (Settings › Connectors); the "connectors" event keeps it live. */
+  /** External MCP servers (Settings › MCP servers); the "connectors" event keeps it live. */
   connectors: ["connectors"] as const,
   /** The box size auto-sizing picks for a project (shared/autoSize.ts). */
   projectAutoSize: (projectId: string) => ["project-auto-size", projectId] as const,
@@ -205,6 +203,21 @@ export function useRunningTask(projectId: string) {
     (list: Task[]) => {
       const t = list.find((x) => x.projectId === projectId && (x.status === "starting" || x.status === "working"))
       return t ? { id: t.id, title: t.title } : null
+    },
+    [projectId],
+  )
+  return useQuery({ queryKey: keys.tasks, queryFn: fetchTasks, select }).data ?? null
+}
+
+/**
+ * A project's open pull requests (open, draft or not yet reported, as Pull requests' "Open work") for its Captain's PR
+ * button: how many, and how many have comments since they were last opened from Box Yard. Re-renders only when either changes.
+ */
+export function useOpenPullRequests(projectId: string) {
+  const select = useCallback(
+    (list: Task[]) => {
+      const open = taskPullRequests(list, projectId).filter((pr) => !isPrHistory(pr))
+      return { open: open.length, commented: open.filter((pr) => prNewCommentsOf({ ...pr.tasks[0]!, prUrl: pr.url })).length }
     },
     [projectId],
   )
@@ -348,23 +361,13 @@ export function useQueuedChatActions(projectId: string | null) {
     onMutate: (m) => patch(m.id, (x) => ({ ...x, content: m.text.trim() })),
     onError: rollback("Couldn't save the edit"),
   })
-  // Cancel. `untake`: the Undo of its text going back in the box (lib/takeBack.ts), for a failed cancel or Undo.
   const remove = useMutation({
-    mutationFn: ({ id }: { id: string; untake?: (() => void) | null }) => api<Msg>(`${base}/${id}`, { method: "DELETE" }),
-    onMutate: ({ id }) => patch(id, (m) => ({ ...m, meta: { ...withoutKey(m.meta, "queued"), cancelled: true } })),
-    onError: (err, v, ctx) => {
-      v.untake?.()
-      rollback("Couldn't cancel the message")(err, v, ctx)
-    },
-    onSuccess: (_m, { id, untake }) =>
-      toast.info("Message cancelled", untake ? "It's back in the message box." : undefined, {
-        action: {
-          label: "Undo",
-          onClick: () => {
-            untake?.()
-            restore.mutate(id)
-          },
-        },
+    mutationFn: (id: string) => api<Msg>(`${base}/${id}`, { method: "DELETE" }),
+    onMutate: (id) => patch(id, (m) => ({ ...m, meta: { ...withoutKey(m.meta, "queued"), cancelled: true } })),
+    onError: rollback("Couldn't cancel the message"),
+    onSuccess: (_m, id) =>
+      toast.info("Message cancelled", undefined, {
+        action: { label: "Undo", onClick: () => restore.mutate(id) },
         duration: UNDO_MS,
       }),
   })
@@ -381,18 +384,16 @@ export const fetchTaskMessages = (id: string, qc?: QueryClient) => fetchLog(keys
 export const useTaskMessages = (id: string) => useQuery({ queryKey: keys.taskMessages(id), queryFn: ({ client }) => fetchTaskMessages(id, client) })
 export const useChat = () => useQuery({ queryKey: keys.chat, queryFn: ({ client }) => fetchLog(keys.chat, () => api<ChatMessage[]>("/api/chat"), () => client.getQueryData(keys.chat)) })
 export const useArtifacts = (o?: Quiet) => useQuery({ queryKey: keys.artifacts, queryFn: () => api<Artifact[]>("/api/artifacts"), notifyOnChangeProps: o?.notifyOnChangeProps })
-export const useSchedules = (o?: Quiet) => useQuery({ queryKey: keys.schedules, queryFn: () => api<Schedule[]>("/api/schedules"), notifyOnChangeProps: o?.notifyOnChangeProps })
-export const useScheduleRuns = () => useQuery({ queryKey: keys.scheduleRuns, queryFn: () => api<ScheduleRun[]>("/api/schedule-runs") })
 export const useTaskCompactions = (taskId: string) =>
   useQuery({ queryKey: keys.taskCompactions(taskId), queryFn: () => api<TaskCompactionRecord[]>(`/api/task-compactions?taskId=${encodeURIComponent(taskId)}`) })
 export const useSettings = () =>
   useQuery({
     queryKey: keys.settings,
-    queryFn: () => api<{ defaultTimezone: string; scheduler: "local" | "qstash"; maxUploadMb: number; localDir?: string }>("/api/settings"),
+    queryFn: () => api<{ defaultTimezone: string; maxUploadMb: number; localDir?: string }>("/api/settings"),
     staleTime: Infinity,
   })
-export const useOrchestratorState = () =>
-  useQuery({ queryKey: keys.orchestrator, queryFn: ({ client }) => fetchLiveState(client, keys.orchestrator, () => api<OrchestratorState>("/api/orchestrator")), staleTime: Infinity })
+export const useOrchestratorState = (o: { enabled?: boolean } = {}) =>
+  useQuery({ queryKey: keys.orchestrator, queryFn: ({ client }) => fetchLiveState(client, keys.orchestrator, () => api<OrchestratorState>("/api/orchestrator")), staleTime: Infinity, enabled: o.enabled })
 /** `enabled` false: no project yet (the Coordinator chat's bottom panel with "All" picked). */
 export const useCaptainState = (projectId: string, o: { enabled?: boolean } = {}) =>
   useQuery({ queryKey: keys.captain(projectId), queryFn: ({ client }) => fetchLiveState(client, keys.captain(projectId), () => api<CaptainState>(`/api/projects/${projectId}/captain`)), staleTime: Infinity, enabled: o.enabled })
@@ -547,6 +548,21 @@ export function useSaveRunnerChoice() {
     },
   })
 }
+/** Which harnesses and box providers Box Yard shows and runs (shared/plugins.ts): the whole set. */
+export function useSavePlugins() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (enabled: PluginId[]) => api<SetupStatus>("/api/setup/plugins", { method: "PUT", body: { enabled } }),
+    onSuccess: (status) => {
+      qc.setQueryData(keys.setup, status)
+      // The Coordinator's, Captains' and tasks' harness may have moved to an added one.
+      void qc.invalidateQueries({ queryKey: keys.agentSettings })
+      void qc.invalidateQueries({ queryKey: keys.health })
+    },
+  })
+}
+/** The harnesses and box providers the owner added; undefined while loading. */
+export const usePlugins = (): PluginState | undefined => useSetup().data?.plugins
 /** Look at this computer's tools and logins again (Node, claude, gh, Chrome). */
 export function useCheckLocal() {
   const qc = useQueryClient()
@@ -790,6 +806,16 @@ export function useCursorModels(enabled = true) {
   return useQuery({ queryKey: keys.cursorModels, queryFn: () => api<CursorModelList>("/api/cursor/models"), enabled, staleTime: 10 * 60_000, retry: false })
 }
 
+export function useCodexModels(enabled = true) {
+  return useQuery({
+    queryKey: keys.codexModels,
+    queryFn: () => api<CodexModelCatalog>("/api/codex/models"),
+    enabled,
+    staleTime: ({ state }) => state.data?.source === "cli" ? 10 * 60_000 : 60_000,
+    retry: false,
+  })
+}
+
 /** Ask the server's CLI for Cursor's list again now (Settings' Refresh). */
 export function useRefreshCursorModels() {
   const qc = useQueryClient()
@@ -931,29 +957,22 @@ export function useTestIdentity() {
   })
 }
 
-// ------------------------------------------------------------------ connectors (Settings › Connectors)
+// ------------------------------------------------------------------ connectors (Settings › MCP servers)
 
 /** Every connector, its secrets as fingerprints only. The "connectors" event keeps it live. */
 export const useConnectors = (o?: Quiet) => useQuery({ queryKey: keys.connectors, queryFn: () => api<Connector[]>("/api/connectors"), notifyOnChangeProps: o?.notifyOnChangeProps })
 
 const connectorPath = (id: string, rest = "") => `/api/connectors/${encodeURIComponent(id)}${rest}`
 
-/** The calls Settings › Connectors makes. Secrets go in; every answer has fingerprints only. */
+/** The calls Settings › MCP servers makes. Secrets go in; every answer has fingerprints only. */
 export const connectorApi = {
   create: (input: ConnectorInput) => api<Connector>("/api/connectors", { body: input }),
   update: (id: string, patch: ConnectorInput) => api<Connector>(connectorPath(id), { method: "PATCH", body: patch }),
   remove: (id: string) => api<{ ok: true }>(connectorPath(id), { method: "DELETE" }),
   saveToken: (id: string, value: string) => api<Connector>(connectorPath(id, "/token"), { method: "PUT", body: { value } }),
   removeToken: (id: string) => api<Connector>(connectorPath(id, "/token"), { method: "DELETE" }),
-  saveClientSecret: (id: string, value: string) => api<Connector>(connectorPath(id, "/client-secret"), { method: "PUT", body: { value } }),
-  removeClientSecret: (id: string) => api<Connector>(connectorPath(id, "/client-secret"), { method: "DELETE" }),
   saveEnv: (id: string, name: string, value: string) => api<Connector>(connectorPath(id, `/env/${encodeURIComponent(name)}`), { method: "PUT", body: { value } }),
   removeEnv: (id: string, name: string) => api<Connector>(connectorPath(id, `/env/${encodeURIComponent(name)}`), { method: "DELETE" }),
-  /** The provider's sign-in page, returning to `origin` (this page's) when the server allows it. */
-  startSignIn: (id: string, origin: string) => api<ConnectorSignIn>(connectorPath(id, "/oauth/start"), { body: { origin } }),
-  /** Paste-back: the address the provider's page ended up on. */
-  completeSignIn: (url: string) => api<Connector>("/api/connectors/oauth/complete", { body: { url } }),
-  signOut: (id: string) => api<Connector>(connectorPath(id, "/sign-out"), { method: "POST" }),
   test: (id: string) => api<Connector>(connectorPath(id, "/test"), { method: "POST" }),
 }
 
@@ -1218,7 +1237,6 @@ export function useCreateTask() {
           turnCount: 0,
           pendingCount: 0,
           lastArchivedAt: null,
-          scheduleId: null,
           outcome: null,
           contextTokens: null,
           contextWindow: null,
@@ -1344,39 +1362,6 @@ export function useAnswerQuestions(taskId: string) {
   })
 }
 
-/**
- * Send a task-chat message to the task's project's Captain instead of its agent (TaskManager.forwardToCaptain). Shows
- * at once as a pending "→ Captain" line; the server's task.message replaces it (stream.ts matches tmp- by content).
- */
-export function useForwardToCaptain(taskId: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (input: { content: string; attachments?: Attachment[] }) =>
-      api<TaskMessage>(`/api/tasks/${taskId}/captain`, { body: { content: input.content, attachments: input.attachments?.map((a) => a.id) } }),
-    onMutate: async ({ content, attachments }) => {
-      const undo = snapshot<TaskMessage[]>(qc, keys.taskMessages(taskId))
-      const now = Date.now()
-      const meta = { kind: "to_captain", pending: true, ...(attachments?.length ? { attachments } : {}) }
-      const line: TaskMessage = { id: `tmp-${now}`, taskId, role: "event", content: content.trim(), meta, createdAt: now }
-      qc.setQueryData<TaskMessage[]>(keys.taskMessages(taskId), (list) => (list ? [...list, line] : list))
-      return { undo, tmp: line.id }
-    },
-    onError: (err, _v, ctx) => {
-      ctx?.undo()
-      playSendSound("failed")
-      fail("Couldn't send it to the Captain")(err)
-    },
-    onSuccess: (msg, _v, ctx) => {
-      playSendSound()
-      qc.setQueryData<TaskMessage[]>(keys.taskMessages(taskId), (list) => {
-        if (!list) return list
-        const rest = list.filter((m) => m.id !== ctx?.tmp)
-        return rest.some((m) => m.id === msg.id) ? rest : [...rest, msg]
-      })
-    },
-  })
-}
-
 /** Put a task back as it was before an optimistic change, and ask the server, which may have moved on since. */
 function restoreTask(qc: QueryClient, taskId: string, before: Task | undefined) {
   if (before) qc.setQueryData<Task[]>(keys.tasks, (list) => list?.map((t) => (t.id === taskId ? before : t)))
@@ -1474,6 +1459,30 @@ export const useStopTask = () => useTaskAction("stop", stoppedPatch, "stop the t
 export const useCloseTask = () => useTaskAction("close", () => ({ status: "done" as TaskStatus, question: null }), "close the task")
 export const useRetryTask = () => useTaskAction("retry", () => ({ status: "queued" as TaskStatus, error: null }), "retry the task")
 
+/**
+ * What a Coordinator's (`projectId` null) or Captain's own chat runs on (its readout by the composer, ChatRuns.tsx):
+ * its harness, model and effort over Settings', all null for Settings' again. Its next turn runs there.
+ */
+export function useChatPicks(projectId: string | null) {
+  const qc = useQueryClient()
+  const key = projectId ? keys.captain(projectId) : keys.orchestrator
+  return useMutation({
+    mutationFn: (picks: ThreadPicks) => api<ChatRuns>(projectId ? `/api/projects/${projectId}/captain/picks` : "/api/orchestrator/picks", { body: picks }),
+    onSuccess: (runs) => qc.setQueryData<{ runs?: ChatRuns }>(key, (state) => (state ? { ...state, runs } : state)),
+    onError: fail("Couldn't change what the chat runs on"),
+  })
+}
+
+/** A task's model and effort for its next turns, on the harness it has (null: the project's or Settings' again). */
+export function useTaskPins() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ taskId, ...pins }: { taskId: string; model: string | null; effort: Effort | null }) => api<Task>(`/api/tasks/${taskId}/model`, { body: pins }),
+    onSuccess: (task) => qc.setQueryData<Task[]>(keys.tasks, (list) => upsert(list, task)),
+    onError: fail("Couldn't change the task's model"),
+  })
+}
+
 export function useContinueTask() {
   const qc = useQueryClient()
   return useMutation({
@@ -1563,99 +1572,6 @@ export function useDeleteTask() {
     onError: (err, _v, ctx) => {
       ctx?.undo()
       fail("Couldn't delete the task")(err)
-    },
-  })
-}
-
-export interface ScheduleInput {
-  id: string
-  target: ScheduleTarget
-  /** Null for Coordinator schedules (stored as target "orchestrator" for compatibility). */
-  projectId: string | null
-  runsOn?: Runner | null
-  name: string
-  cron: string
-  timezone: string
-  prompt: string
-  catchUp: CatchUp
-  allowOverlap: boolean
-}
-
-export function useCreateSchedule() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (input: ScheduleInput) => api<Schedule>("/api/schedules", { body: input }),
-    onMutate: async (input) => {
-      await qc.cancelQueries({ queryKey: keys.schedules })
-      const undo = snapshot<Schedule[]>(qc, keys.schedules)
-      const now = Date.now()
-      qc.setQueryData<Schedule[]>(keys.schedules, (list) =>
-        upsert(list, {
-          ...input,
-          runsOn: input.runsOn ?? null,
-          enabled: true,
-          nextRunAt: null,
-          lastRunAt: null,
-          lastTaskId: null,
-          lastSkipReason: null,
-          runCount: 0,
-          qstashId: null,
-          createdAt: now,
-          updatedAt: now,
-        }),
-      )
-      return { undo }
-    },
-    onError: (err, _v, ctx) => {
-      ctx?.undo()
-      fail("Couldn't create the schedule")(err)
-    },
-    onSuccess: (schedule) => qc.setQueryData<Schedule[]>(keys.schedules, (list) => upsert(list, schedule)),
-  })
-}
-
-export function useUpdateSchedule() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ id, ...patch }: { id: string } & Partial<Omit<ScheduleInput, "id" | "projectId" | "target">> & { enabled?: boolean }) =>
-      api<Schedule>(`/api/schedules/${id}`, { method: "PATCH", body: patch }),
-    onMutate: async ({ id, ...patch }) => {
-      const undo = snapshot<Schedule[]>(qc, keys.schedules)
-      qc.setQueryData<Schedule[]>(keys.schedules, (list) => list?.map((s) => (s.id === id ? { ...s, ...patch } : s)))
-      return { undo }
-    },
-    onError: (err, _v, ctx) => {
-      ctx?.undo()
-      fail("Couldn't update the schedule")(err)
-    },
-    onSuccess: (schedule) => qc.setQueryData<Schedule[]>(keys.schedules, (list) => upsert(list, schedule)),
-  })
-}
-
-export function useDeleteSchedule() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (id: string) => api(`/api/schedules/${id}`, { method: "DELETE" }),
-    onMutate: async (id) => {
-      const undo = snapshot<Schedule[]>(qc, keys.schedules)
-      qc.setQueryData<Schedule[]>(keys.schedules, (list) => list?.filter((s) => s.id !== id))
-      return { undo }
-    },
-    onError: (err, _v, ctx) => {
-      ctx?.undo()
-      fail("Couldn't delete the schedule")(err)
-    },
-  })
-}
-
-export function useRunSchedule() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (id: string) => api<Task | ScheduleRun>(`/api/schedules/${id}/run`, { method: "POST" }),
-    onError: fail("Couldn't start a run"),
-    onSuccess: (run) => {
-      if ("dueAt" in run) qc.setQueryData<ScheduleRun[]>(keys.scheduleRuns, (list) => upsert(list, run, true))
-      else qc.setQueryData<Task[]>(keys.tasks, (list) => upsert(list, run))
     },
   })
 }
@@ -1757,19 +1673,21 @@ export function useSendChat() {
   return useMutation({
     mutationFn: (input: ChatSend) => confirmedSend(qc, keys.chat, input.id, () => api<ChatMessage>("/api/chat", { body: sendBody(input) })),
     onMutate: async (input) => {
-      await qc.cancelQueries({ queryKey: keys.chat })
       const undo = () => qc.setQueryData<ChatMessage[]>(keys.chat, (list) => list?.filter((m) => m.id !== input.id || !m.meta?.pending))
       // Mid-turn it shows as queued right away; the server's answer says for sure.
       const queued = Boolean(qc.getQueryData<boolean>(keys.chatBusy) ?? qc.getQueryData<OrchestratorState>(keys.orchestrator)?.busy)
-      qc.setQueryData<ChatMessage[]>(keys.chat, (list) =>
-        upsert(list, {
-          id: input.id,
-          role: "user",
-          content: input.content,
-          meta: { pending: true, ...(input.attachments?.length ? { attachments: input.attachments } : {}), ...pickMeta(input), ...(queued ? { queued: true } : {}) },
-          createdAt: Date.now(),
-        }),
-      )
+      const pending: ChatMessage = {
+        id: input.id,
+        role: "user",
+        content: input.content,
+        meta: { pending: true, ...(input.attachments?.length ? { attachments: input.attachments } : {}), ...pickMeta(input), ...(queued ? { queued: true } : {}) },
+        createdAt: Date.now(),
+      }
+      // Before the first await. Sending scrolls to the latest in the same turn, and that read has to
+      // include this row; waiting for in-flight fetches to cancel left the send one message behind.
+      qc.setQueryData<ChatMessage[]>(keys.chat, (list) => upsert(list, pending))
+      await qc.cancelQueries({ queryKey: keys.chat })
+      qc.setQueryData<ChatMessage[]>(keys.chat, (list) => upsert(list, pending))
       return { undo }
     },
     onError: (err, _v, ctx) => {
@@ -1791,19 +1709,20 @@ export function useSendCaptainMessage(projectId: string) {
     mutationFn: (input: ChatSend & { projectId?: string }) => confirmedSend(qc, keys.captainMessages(input.projectId ?? projectId), input.id, () => api<CaptainMessage>(`/api/projects/${input.projectId ?? projectId}/captain/messages`, { body: sendBody(input) })),
     onMutate: async (input) => {
       const destinationId = input.projectId ?? projectId
-      await qc.cancelQueries({ queryKey: keys.captainMessages(destinationId) })
       const undo = () => qc.setQueryData<CaptainMessage[]>(keys.captainMessages(destinationId), (list) => list?.filter((m) => m.id !== input.id || !m.meta?.pending))
       const queued = Boolean(qc.getQueryData<CaptainState>(keys.captain(destinationId))?.busy)
-      qc.setQueryData<CaptainMessage[]>(keys.captainMessages(destinationId), (list) =>
-        upsert(list, {
-          id: input.id,
-          projectId: destinationId,
-          role: "user",
-          content: input.content,
-          meta: { pending: true, source: "cody", ...(input.attachments?.length ? { attachments: input.attachments } : {}), ...pickMeta(input), ...(queued ? { queued: true } : {}) },
-          createdAt: Date.now(),
-        }),
-      )
+      const pending: CaptainMessage = {
+        id: input.id,
+        projectId: destinationId,
+        role: "user",
+        content: input.content,
+        meta: { pending: true, source: "cody", ...(input.attachments?.length ? { attachments: input.attachments } : {}), ...pickMeta(input), ...(queued ? { queued: true } : {}) },
+        createdAt: Date.now(),
+      }
+      // Same turn as the thread's scroll-to-latest: the row has to be in the cache before the first await.
+      qc.setQueryData<CaptainMessage[]>(keys.captainMessages(destinationId), (list) => upsert(list, pending))
+      await qc.cancelQueries({ queryKey: keys.captainMessages(destinationId) })
+      qc.setQueryData<CaptainMessage[]>(keys.captainMessages(destinationId), (list) => upsert(list, pending))
       return { undo }
     },
     onError: (err, _v, ctx) => {

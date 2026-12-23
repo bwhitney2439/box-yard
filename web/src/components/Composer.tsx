@@ -11,18 +11,20 @@ import { chordLabel, sendToChord } from "../lib/shortcuts"
 import { useDictation } from "../lib/useDictation"
 import { primeSendSound } from "../lib/sendSound"
 import { browseStep, readHistory, rememberPrompt, type Browse } from "../lib/promptHistory"
-import { attachFiles, draftAttachments, EMPTY_DRAFT, prependDraft, readDraft, releaseFiles, removeFile, retryFile, setDraftFiles, setDraftText, useDraft, useDraftKey, writeDraft } from "../lib/composerDraft"
-import { registerTakeBack, type TakeBackBox } from "../lib/takeBack"
+import { attachFiles, draftAttachments, EMPTY_DRAFT, readDraft, releaseFiles, removeFile, retryFile, setDraftFiles, setDraftText, useDraft, useDraftKey, writeDraft } from "../lib/composerDraft"
+import { ChatRunsButton, useChatRunsView, type ChatRunsScope } from "./ChatRuns"
 import { PickButtons, PickConflict, PickMenuItems, PickScope, RunTargetList, RunTargetPanel, useChatPicks, type ChatPicks } from "./RunTargetMenu"
 import { ComposerMenuItem, MoreButton, MoreMenu, ToolFolds, useMoreMenu, type MoreDot } from "./ComposerMenu"
 import { foldPlan, inMenu, onRow, toolSlots as bareSlots, type ToolWidth } from "../lib/composerRow"
 import type { Attachment } from "../../../shared/types"
-import { connectionState, useConnectionLive } from "../lib/connection"
+import { connectionState, reconnectNow, useConnectionLive } from "../lib/connection"
 import { SendToMenu, SendToNote, sendToHint, useSendTo } from "./SendToMenu"
 import { ConnectionLine } from "./ConnectionLine"
 import { ComposerTags } from "./ComposerTags"
 import { tagsIn, type TextTag } from "../../../shared/runTargets"
 import { GithubReferenceMenu, useGithubReferences } from "./GithubReferenceMenu"
+import { SessionCostButton, useSessionCost } from "./SessionCost"
+import type { SpendScope } from "./SpendBreakdown"
 
 /** What a send carries besides text and files: the "@" and "!" picks of where its tasks run and on which harness, and the Coordinator's "%" project (shared/runTargets.ts). */
 export type ComposerExtra = ChatPicks
@@ -31,9 +33,6 @@ export type ComposerExtra = ChatPicks
 export interface ComposerHandle {
   /** Replace the draft with `text` and focus the box, selecting `select` (e.g. a placeholder) if it's in the text. */
   fill(text: string, select?: string): void
-  /** Send the draft as Enter would (a hint's one-tap "send it there" after the parent switched its target). */
-  submit(): void
-  clearSendTo(): void
 }
 
 /**
@@ -44,22 +43,25 @@ export interface ComposerHandle {
 export const COMPOSER_FOOTER =
   "sticky bottom-0 z-10 border-t border-zinc-900 bg-zinc-950/95 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur"
 
-/** The text's size and line height, at either container width. */
-const LINE = "text-base leading-6 @min-[32rem]/composer:text-sm @min-[32rem]/composer:leading-5"
+/**
+ * The text's size and line height. Every size in the box follows the pointer, never the box's width, so two chats side by
+ * side (a task and its thread column) are the same height: a finger gets 16px text (no zoom on focus) and 44px buttons,
+ * a mouse 14px text and 32px buttons, at every width.
+ */
+const LINE = "text-base leading-6 pointer-fine:text-sm pointer-fine:leading-5"
 /** The first line's offset; the `icon` slot takes it too, so the icon sits on that line. */
-const TEXT_TOP = "pt-3 @min-[32rem]/composer:pt-2.5"
+const TEXT_TOP = "pt-3 pointer-fine:pt-2.5"
 /** The text's box metrics, shared by the textarea and the history ghost drawn over it: one slim line at rest, in every chat. */
 const TEXT = `px-3 pb-1 ${TEXT_TOP} ${LINE}`
 
 /**
- * A button on the row: 44px (a finger's size) below 32rem, where lib/composerRow.ts counts it as one slot; a mouse gets
- * 32px from there (the min-* undo Button's own 44px floor, which only a wide window lifts). Tools passed in (Pull
- * requests) match it.
+ * A button on the row: 44px to a finger, one slot of lib/composerRow.ts; 32px to a mouse at every width (the min-* undo
+ * Button's own 44px floor, which only a wide window lifts). Tools passed in match it.
  */
 const TOOL =
-  "h-11 w-11 shrink-0 !p-0 pointer-fine:@min-[32rem]/composer:h-8 pointer-fine:@min-[32rem]/composer:min-h-0 pointer-fine:@min-[32rem]/composer:w-8 pointer-fine:@min-[32rem]/composer:min-w-0"
+  "h-11 w-11 shrink-0 !p-0 pointer-fine:h-8 pointer-fine:min-h-0 pointer-fine:w-8 pointer-fine:min-w-0"
 /** The 44px buttons sit edge to edge, which is what lib/composerRow.ts counts on; the mouse's 32px ones get a gap. */
-const TOOL_GAP = "gap-0 pointer-fine:@min-[32rem]/composer:gap-1"
+const TOOL_GAP = "gap-0 pointer-fine:gap-1"
 
 const NO_TAGS: TextTag[] = []
 
@@ -71,12 +73,12 @@ const NO_TAGS: TextTag[] = []
  * If it returns the send's promise, a failed send puts the text and files back (focus
  * never left), and a successful one on a touch device blurs the box to close the keyboard.
  * While the server's live stream is down, a send stays in the box and goes once it's back (ConnectionLine).
- * With a `historyKey`, Up in the empty box shows the prompts sent from it (lib/promptHistory.ts), and a queued
- * message's Cancel puts the message back in its draft (lib/takeBack.ts).
+ * With a `historyKey`, Up in the empty box shows the prompts sent from it (lib/promptHistory.ts).
  * With `stop` (a turn is running), a Stop button before Send ends that turn.
  * With `runTargets` (the Coordinator's and Captains' chats), "@" and "!" open the lists of where tasks run and which
- * harness runs them, and in the Coordinator's "%" the list of projects; the Where, Harness and Project buttons in the
- * row put that trigger in the text and open the shared picker (RunTargetMenu.tsx), with Where and Harness in a sheet.
+ * harness runs them, and in the Coordinator's "%" the list of projects; the Where and Project buttons in the row put
+ * that trigger in the text and open the shared picker (RunTargetMenu.tsx), with Where in a sheet. The chat's own
+ * harness, model and effort are the `runs` readout's (ChatRuns.tsx), not a message's.
  * The picks stay in the text and go to
  * `onSubmit` as `extra.runsOn`, `extra.agent` and `extra.project`, and while the draft names one its tag is drawn in colour
  * (ComposerTags.tsx).
@@ -108,9 +110,9 @@ export function Composer({
   stop = null,
   sendLabel: sendName = "Send",
   sendIcon = Send,
-  onDestinationPick,
+  cost = null,
+  runs = null,
 }: {
-  onDestinationPick?: () => void
   onSubmit: (text: string, attachments: Attachment[], extra?: ComposerExtra) => void | Promise<unknown>
   placeholder: string
   /** The text field's name to a screen reader: whom it messages. The placeholder changes with the chat's state, so it's no name. */
@@ -130,7 +132,7 @@ export function Composer({
   draftKey?: string
   /** false: text only (a side thread): no attach button, and pasted or dropped files are left alone. */
   files?: boolean
-  /** Controls after the mic. */
+  /** Controls at the end of the row's left-hand buttons, after the pick buttons. */
   tools?: ReactNode
   /**
    * The same tools as More menu lines (ComposerMenuItem). With it, the tools fold into the menu when the box is too
@@ -155,7 +157,7 @@ export function Composer({
   icon?: ReactNode
   /** A line above the buttons that depends on the draft (a task's "send this to the Captain?"). Called on every keystroke, so keep it cheap. */
   hint?: (draft: string) => ReactNode
-  /** "@" (or the Where button) picks where the message's tasks run, "!" (or the Harness button) their agent CLI: the Coordinator's and Captains' chats only. */
+  /** "@" (or the Where button) picks where the message's tasks run, "!" their agent CLI: the Coordinator's and Captains' chats only. */
   runTargets?: boolean
   /** Whose lists: a project's Captain (its identity may rule runners out), or null for the Coordinator. */
   runTargetsProject?: string | null
@@ -167,6 +169,16 @@ export function Composer({
   sendLabel?: string
   /** That send's glyph, in place of the paper plane. */
   sendIcon?: LucideIcon
+  /**
+   * Whose running cost the row shows before Send's group (SessionCost.tsx): the task's, a Captain's or the
+   * Coordinator's. It never folds into More; its `version` refetches it as runs are recorded.
+   */
+  cost?: SpendScope | null
+  /**
+   * Whose harness, model and effort the row shows before the cost (ChatRuns.tsx): the Coordinator's, a Captain's or the
+   * task's. A press changes them for that chat only. It never folds into More; its words shorten as the box narrows.
+   */
+  runs?: ChatRunsScope | null
 }) {
   // The same slim box with a target or an icon: the text only moves over for it.
   const textMetrics = cx(TEXT, target || icon ? "pl-11" : null)
@@ -185,12 +197,13 @@ export function Composer({
   overflowingRef.current = overflowing
   const [expanded, setExpanded] = useState(false)
   const input = useRef<HTMLTextAreaElement | null>(null)
+  const focusInput = () => input.current?.focus({ preventScroll: true })
   // On a phone, Enter adds a line and the Send button sends. Read once: typing never asks the media query again.
   const [touch] = useState(isTouchDevice)
   const picker = useRef<HTMLInputElement>(null)
   const maxMb = useSettings().data?.maxUploadMb ?? 20
   const boxRef = useRef<HTMLDivElement>(null)
-  const sendTo = useSendTo({ enabled: /^(coordinator$|captain:|task:)/.test(key), draftKey: key, value, setValue, input, onPick: onDestinationPick })
+  const sendTo = useSendTo({ enabled: /^(coordinator$|captain:|task:)/.test(key), draftKey: key, value, setValue, input })
   const picks = useChatPicks({ enabled: runTargets, projectId: runTargetsProject, value, setValue, input })
   const github = useGithubReferences({ projectId: githubProject ?? picks.picked.project?.value ?? null, draftKey: key, value, setValue, input, blocked: picks.open || sendTo.open })
   // The "%project", "@runner" and "!harness" words the lists name. While there's one, the textarea's text is
@@ -207,8 +220,14 @@ export function Composer({
   // Which buttons fold into More below which box width, from the ones this box has now (lib/composerRow.ts).
   const showExpand = overflowing || expanded
   const toolWidths = tools ? (toolSlots ?? 1) : 0
+  // The running cost leads Send's group with no gap of its own, so it counts only its width.
+  const costView = useSessionCost(cost)
+  const costWidth = cost ? (costView?.slots ?? 1) : 0
+  // The readout's icon never goes; its words do, form by form.
+  const runsView = useChatRunsView(runs)
   const fold = foldPlan({
-    fixed: 2 + (stop ? 1 : 0) + (toolsMenu ? 0 : typeof toolWidths === "number" ? toolWidths : toolWidths.reduce((n: number, w) => n + bareSlots(w), 0)),
+    runs: runsView?.slots,
+    fixed: 2 + (stop ? 1 : 0) + costWidth + (runs ? 1 : 0) + (toolsMenu ? 0 : typeof toolWidths === "number" ? toolWidths : toolWidths.reduce((n: number, w) => n + bareSlots(w), 0)),
     picks: runTargets ? picks.kinds.length : 0,
     expand: showExpand ? 1 : 0,
     tools: toolsMenu ? toolWidths : 0,
@@ -217,13 +236,19 @@ export function Composer({
   }, { stop: Boolean(stop) })
   // The same list until a width changes: the tools that read it don't render again on every key.
   const toolFolds = useMemo(() => ({ tool: fold.tool, label: fold.label }), [fold.tool.join(), fold.label.join()])
-  // The tool beside the mic is the last one to fold.
+  // The first tool is the last one to fold.
   const firstTool = toolFolds.tool[0] ?? null
 
   // Uploads run in the draft store, so they finish (or fail, with Retry) while the box is away.
   const add = (picked: File[]) => attachFiles(key, picked, maxMb)
-  const retry = (fileKey: number) => retryFile(key, fileKey)
-  const remove = (fileKey: number) => removeFile(key, fileKey)
+  const retry = (fileKey: number) => {
+    focusInput()
+    retryFile(key, fileKey)
+  }
+  const remove = (fileKey: number) => {
+    focusInput()
+    removeFile(key, fileKey)
+  }
 
   const uploading = files.some((f) => f.status === "uploading")
   // A failed file holds the send (the tray says so), rather than the message going without it.
@@ -388,7 +413,7 @@ export function Composer({
   const form = useRef<HTMLFormElement>(null)
   const dictation = useDictation({
     root: () => form.current,
-    focus: () => input.current?.focus(),
+    focus: focusInput,
     insert: (text) => {
       const el = input.current
       if (!el) return
@@ -400,8 +425,6 @@ export function Composer({
     send: () => submitRef.current(),
   })
 
-  const clearSendTo = useRef(sendTo.clear)
-  clearSendTo.current = sendTo.clear
   useImperativeHandle(
     handleRef,
     () => ({
@@ -414,30 +437,9 @@ export function Composer({
         if (at >= 0) el.setSelectionRange(at, at + select!.length)
         else el.setSelectionRange(text.length, text.length)
       },
-      submit: () => submitRef.current(),
-      clearSendTo: () => clearSendTo.current(false),
     }),
     [],
   )
-
-  // A queued message Cody cancels comes back here (lib/takeBack.ts), ahead of any draft, with its files.
-  const take = useRef<TakeBackBox["take"]>(null!)
-  take.current = (text, attachments) => {
-    // Undo puts the box back as it was, unless Cody has changed it since.
-    let undo!: () => void
-    flushSync(() => {
-      undo = prependDraft(keyRef.current, text, attachments)
-    })
-    const el = input.current
-    el?.focus()
-    el?.setSelectionRange(text.length, text.length)
-    return undo
-  }
-  const targeted = Boolean(draftKey ?? historyKey)
-  useEffect(() => {
-    if (!targeted) return
-    return registerTakeBack(key, { panel: () => panelRef.current, take: (text, attachments) => take.current(text, attachments) })
-  }, [key, targeted, panelRef])
 
   const onPaste = (e: ClipboardEvent) => {
     if (!allowFiles) return
@@ -521,7 +523,12 @@ export function Composer({
           </div>,
           panelRef.current,
         )}
-      <ConnectionLine held={held} onSendNow={() => submit(true)} onCancel={() => setHeld(false)} />
+      <ConnectionLine
+        held={held}
+        onSendNow={() => { focusInput(); submit(true) }}
+        onCancel={() => { focusInput(); setHeld(false) }}
+        onRetry={() => { focusInput(); reconnectNow() }}
+      />
       {/* Like the Claude and ChatGPT composers: attachments, then the text at full width, then a row of buttons. */}
       {picks.open && (picks.panel ? <RunTargetPanel picks={picks} returnFocus={() => input.current} /> : <RunTargetList list={picks.list} anchor={boxRef} />)}
       {github.open && <GithubReferenceMenu picker={github} anchor={boxRef} />}
@@ -542,11 +549,11 @@ export function Composer({
       >
         <ComposerAttachments files={files} onRemove={remove} onRetry={retry} />
         <div className="px-1 pt-1.5 empty:hidden">
-          <DictationStatus machine={dictation} />
+          <DictationStatus machine={dictation} onFocusInput={focusInput} />
         </div>
         <div className="relative">
-          {/* Centred on the first line: 24px down below 32rem, 20px from there. */}
-          {target && <div data-testid="composer-target" className="absolute top-0 left-0 z-10 flex h-12 w-11 items-center justify-center @min-[32rem]/composer:h-10">{target}</div>}
+          {/* Centred on the first line: 24px down to a finger, 20px to a mouse. */}
+          {target && <div data-testid="composer-target" className="absolute top-0 left-0 z-10 flex h-12 w-11 items-center justify-center pointer-fine:h-10">{target}</div>}
           {Boolean(icon) && !target && (
             // The text's own line height and top padding, so the icon centres on its first line at either text size.
             <div data-testid="composer-icon" className={cx(LINE, TEXT_TOP, "absolute top-0 left-0 z-10 w-11")}>
@@ -564,7 +571,7 @@ export function Composer({
             onChange={(e) => {
               setValue(e.target.value)
               picks.onCaret()
-              github.onCaret()
+              github.onCaret((e.nativeEvent as InputEvent).inputType)
               sendTo.onCaret()
             }}
             onSelect={() => { picks.onCaret(); github.onCaret(); sendTo.onCaret() }}
@@ -638,7 +645,7 @@ export function Composer({
         {runTargets && <PickScope scoped={picks.scoped} />}
         {picks.conflict && <PickConflict text={picks.conflict} />}
         {/* One row at every width (lib/composerRow.ts): what doesn't fit folds into More, and Send never moves. */}
-        <div data-testid="composer-row" className="flex flex-nowrap items-center gap-1 px-1 pb-1 pointer-fine:@min-[32rem]/composer:px-1.5 pointer-fine:@min-[32rem]/composer:pb-1.5">
+        <div data-testid="composer-row" className="flex flex-nowrap items-center gap-1 px-1 pb-1 pointer-fine:px-1.5 pointer-fine:pb-1.5">
           <input
             ref={picker}
             type="file"
@@ -664,7 +671,6 @@ export function Composer({
                 <PickButtons picks={picks} className={TOOL} />
               </span>
             )}
-            <MicButton machine={dictation} touch={touch} />
             {/* A mouse's chips are drawn smaller than their slot, so they keep their gap. */}
             {tools && (
               <span className={cx("flex shrink-0 items-center gap-1 pointer-coarse:gap-0 empty:hidden", toolsMenu ? onRow(firstTool) : null)}>
@@ -672,35 +678,46 @@ export function Composer({
               </span>
             )}
           </div>
-          {/* Stop stands apart from Send, so a thumb doesn't take one for the other. */}
-          <div className={cx("ml-auto flex shrink-0 items-center", stop ? "gap-2" : "gap-1")}>
-            {showExpand && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className={cx(TOOL, onRow(fold.expand))}
-                title={expanded ? "Shrink editor" : "Expand editor"}
-                aria-label={expanded ? "Shrink editor" : "Expand editor"}
-                aria-pressed={expanded}
-                onClick={() => {
-                  setExpanded((on) => !on)
-                  input.current?.focus()
-                }}
-              >
-                {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-              </Button>
-            )}
-            {stop && (
-              <Button type="button" variant="subtle" size="sm" className={TOOL} title={stop.label} aria-label={stop.label} onClick={stop.onStop}>
-                {/* Red, so it doesn't read as one more tool beside Send. */}
-                <Square className="h-3.5 w-3.5 fill-current text-red-300" aria-hidden />
-              </Button>
-            )}
-            {/* With nothing to send it's a plain gray button, not a dimmed gold one; it turns gold once there is. Beside Stop it has no tile, so Stop is the row's one filled button. The fill comes at once: faded in from no tile, the first letter of a draft showed a pale one. */}
-            <Button type="submit" variant="primary" size="sm" className={cx(TOOL, "transition-none! disabled:text-zinc-500! disabled:opacity-100!", stop ? "disabled:bg-transparent!" : "disabled:bg-zinc-800!")} disabled={!canSend} title={sendLabel} aria-label={sendLabel}>
-              <SendIcon className="h-4 w-4" aria-hidden />
-            </Button>
+          {/* The running cost leads Send's group, edge to edge with it as the row's 44px buttons are (lib/composerRow.ts):
+              its text has its own padding. */}
+          <div className="ml-auto flex shrink-0 items-center">
+            {runs && <ChatRunsButton scope={runs} view={runsView} widths={fold.runs} />}
+            {cost && <SessionCostButton scope={cost} view={costView} />}
+            {/* Stop stands apart from Mic and Send, so a thumb doesn't take one for the other. */}
+            <div className={cx("flex shrink-0 items-center", stop ? "gap-2" : "gap-1")}>
+              {showExpand && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className={cx(TOOL, onRow(fold.expand))}
+                  title={expanded ? "Shrink editor" : "Expand editor"}
+                  aria-label={expanded ? "Shrink editor" : "Expand editor"}
+                  aria-pressed={expanded}
+                  onClick={() => {
+                    setExpanded((on) => !on)
+                    focusInput()
+                  }}
+                >
+                  {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                </Button>
+              )}
+              {stop && (
+                <Button type="button" variant="subtle" size="sm" className={TOOL} title={stop.label} aria-label={stop.label} onClick={() => { focusInput(); stop.onStop() }}>
+                  {/* Red, so it doesn't read as one more tool beside Send. */}
+                  <Square className="h-3.5 w-3.5 fill-current text-red-300" aria-hidden />
+                </Button>
+              )}
+              {/* Push-to-talk sits right before Send, edge to edge with it as the row's other 44px buttons are
+                  (lib/composerRow.ts counts no gap between them). Neither folds. */}
+              <span className={cx("flex shrink-0 items-center", TOOL_GAP)}>
+                <MicButton machine={dictation} touch={touch} onFocusInput={focusInput} />
+                {/* With nothing to send it's a plain gray button, not a dimmed gold one; it turns gold once there is. Beside Stop it has no tile, so Stop is the row's one filled button. The fill comes at once: faded in from no tile, the first letter of a draft showed a pale one. */}
+                <Button type="submit" variant="primary" size="sm" className={cx(TOOL, "transition-none! disabled:text-zinc-500! disabled:opacity-100!", stop ? "disabled:bg-transparent!" : "disabled:bg-zinc-800!")} disabled={!canSend} title={sendLabel} aria-label={sendLabel} onClick={focusInput}>
+                  <SendIcon className="h-4 w-4" aria-hidden />
+                </Button>
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -746,7 +763,7 @@ export function Composer({
               onClick={() => {
                 more.close()
                 setExpanded((on) => !on)
-                input.current?.focus()
+                focusInput()
               }}
             />
           )}

@@ -94,7 +94,6 @@ export function settingsProblems(patch: Partial<Settings>): Record<SettingPath, 
   if (patch.ownerName !== undefined) add("ownerName", ownerNameProblem(patch.ownerName))
   for (const key of ["orchestratorModel", "captainModel", "agentModel"] as const) if (patch[key] !== undefined) add(key, modelProblem(patch[key]))
   if (patch.agentOpencodeModel !== undefined && patch.agentOpencodeModel.trim()) add("agentOpencodeModel", patch.agentOpencodeModel.length <= 100 && isOpenCodeModel(patch.agentOpencodeModel) ? null : "Use provider/model or provider/model#variant (at most 100 characters).")
-  if (patch.orchestratorRelay) add("orchestratorRelay.model", modelProblem(patch.orchestratorRelay.model))
   // "" is "Same as its chat".
   if (patch.quickQuestionModel) add("quickQuestionModel", isOpenAiModel(patch.quickQuestionModel) ? "Quick questions run on Claude: pick a Claude model." : modelProblem(patch.quickQuestionModel))
   for (const key of ["orchestratorAutoCompact", "agentAutoCompact"] as const) {

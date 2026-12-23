@@ -1,13 +1,16 @@
+import type { ChatRunsScope } from "./ChatRuns"
 import { useTranscriptHistory } from "../lib/transcriptHistory"
 import { HistoryNavigation } from "./HistoryNavigation"
-import { memo, useCallback, useEffect, useMemo, useRef, type ReactNode } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useLocation } from "wouter"
+import { CircleDollarSign, MoreHorizontal, Settings } from "lucide-react"
 import {
   newClientId,
   useChat,
   useChatBusy,
   useCoordinatorStatus,
   useChatTurnStop,
+  useOrchestratorState,
   useChatStream,
   useProjects,
   useSendChat,
@@ -19,25 +22,27 @@ import { firstPaintRows, useTail } from "../lib/tail"
 import { setOpen } from "../lib/chipState"
 import { itemMessages, rowFirstMessage, rowHolding } from "../lib/chatUpdates"
 import { splitQueued } from "../lib/queued"
-import { AgentIcon, InRepo, Markdown, cx, warmMarkdown } from "./ui"
+import { AgentIcon, Button, InRepo, Markdown, cx, warmMarkdown } from "./ui"
 import { MENTIONS } from "../lib/linkify"
 import { useEntityIndex } from "../lib/entities"
 import { StickyScroll, createJumpStore, type StickyScrollHandle } from "./StickyScroll"
 import { ChatHistory } from "./ChatHistory"
 import { type ComposerExtra, type ComposerHandle } from "./Composer"
 import { DockComposer, type ChatTarget } from "./DockComposer"
+import { SpendSheet, type SpendScope } from "./SpendBreakdown"
 import { useOpenSettings } from "./SettingsHost"
 import { ChatName } from "./ChatSwitcher"
 import { SearchButton } from "./CommandPalette"
 import { focusComposer, useComposerFocus } from "../lib/chatSwitch"
-import { VoiceControl } from "./VoiceControl"
+import { useVoiceItem } from "./VoiceControl"
+import { MessageMenu, type MenuItem } from "./MessageActions"
 import { CloudMeter, useShowCloudMeter } from "./CloudMeter"
 import { ChatLine } from "./ChatLine"
 import { CoordinatorTranscript, useCoordinatorRows, usePlainRows } from "./UpdateChips"
 import { SelectionToTask } from "./SelectionToTask"
 import { SideThreadPane, ThreadChatProvider } from "./SideThread"
 import { SidebarMenuButton } from "./Sidebar"
-import { ChatControls } from "./ColumnControls"
+import { ChatControls, PIN_PROBE, pinItem, pinShown, useChatPin } from "./ColumnControls"
 import { SIDEBAR_INLINE, useMinWidth } from "../lib/sidebar"
 import { pickProject, setChatProjectFilter } from "../lib/projectBar"
 import { CAPTAIN_FIRST_PAINT_ROWS, CAPTAIN_GROW_ROWS } from "./CaptainTab"
@@ -153,8 +158,11 @@ export const ChatPanel = memo(function ChatPanel({ conversation }: { conversatio
   const talking = Boolean(busy.data)
   // Stop sits in the box, before Send.
   const stop = useChatTurnStop(null, talking)
+  // The Coordinator's running cost on its box: refetched as a turn ends (busy goes) and as a run reports its context.
+  const usageAt = useOrchestratorState().data?.usage.updatedAt ?? null
+  const cost = useMemo<SpendScope>(() => ({ kind: "coordinator", version: `${usageAt ?? ""}:${talking}` }), [usageAt, talking])
 
-  // Links to a chat message (e.g. a schedule run, a reply's "from:" line): go to it in the transcript, rendering it
+  // Links to a chat message (e.g. a hook run, a reply's "from:" line): go to it in the transcript, rendering it
   // first if it's older than the rendered part and opening the group it's in.
   const plainRef = useRef(plain)
   plainRef.current = plain
@@ -180,7 +188,7 @@ export const ChatPanel = memo(function ChatPanel({ conversation }: { conversatio
           <div className={HEAD_CONTAINER}>
           <header
             className={cx(
-              // A container, so the cloud meter (if shown) and the voice chip shrink in a narrow header (see CloudMeter, VoiceControl).
+              // A container, so the cloud meter (if shown) and the voice chip shrink in a narrow header (see CloudMeter).
               // A column: the controls' row, then (in a narrow header) the cloud meter's strip.
               "@container flex flex-col justify-center [&_button]:min-h-11 [&_button]:min-w-11",
               // overflow-hidden (for the column's scrollbar gutter) only from sm: phones have no gutter.
@@ -207,8 +215,8 @@ export const ChatPanel = memo(function ChatPanel({ conversation }: { conversatio
               <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1">
                 {/* The sidebar has search (its top row's 🔍) and Settings; ⌘K still opens the palette. */}
                 {!sidebarInline && <SearchButton />}
-                <VoiceControl />
-                <ChatControls name="the Coordinator" />
+                <CoordinatorMenu cost={cost} />
+                <ChatControls name="the Coordinator" pin={false} />
               </div>
             </div>
             {showCloud && <CloudMeter variant="strip" />}
@@ -269,8 +277,9 @@ export const ChatPanel = memo(function ChatPanel({ conversation }: { conversatio
               panelRef={panel}
               historyKey="coordinator"
               stop={stop}
+              cost={cost}
+              runs={COORDINATOR_RUNS}
               runTargetsProject={null}
-              pullRequests
               className="chat-column overflow-hidden"
             />
           </div>
@@ -283,6 +292,9 @@ export const ChatPanel = memo(function ChatPanel({ conversation }: { conversatio
     </ThreadChatProvider>
   )
 })
+
+/** The Coordinator's chat's harness, model and effort readout (ChatRuns.tsx). */
+const COORDINATOR_RUNS: ChatRunsScope = { kind: "coordinator" }
 
 /** Messages Cody queued mid-turn. */
 const ChatLines = memo(function ChatLines({ messages, onFollowUp }: { messages: ChatMessage[]; onFollowUp: (message: string) => void }) {
@@ -306,6 +318,53 @@ function StreamingReply({ busy }: { busy: boolean }) {
           Coordinator is working…
         </p>
       )}
+    </>
+  )
+}
+
+/**
+ * The Coordinator header's ⋯, as a Captain's (CaptainTab.tsx CaptainMenu) and a task's: one menu (MessageMenu) with
+ * voice on or off (its shortcut works with the menu closed), Settings › Coordinator, the chat's Cost breakdown, and
+ * Pin where the chat sits beside other columns. Its own component, so the voice status it follows never re-renders
+ * the chat.
+ */
+function CoordinatorMenu({ cost }: { cost: SpendScope }) {
+  const [menu, setMenu] = useState(false)
+  const [spend, setSpend] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const probe = useRef<HTMLSpanElement>(null)
+  const [pinRoom, setPinRoom] = useState(false)
+  const pin = useChatPin()
+  const voice = useVoiceItem()
+  const openSettings = useOpenSettings()
+  const items = [
+    voice,
+    { icon: Settings, label: "Coordinator settings", run: () => openSettings("orchestrator"), testId: "coordinator-settings" },
+    { icon: CircleDollarSign, label: "Cost breakdown", dialog: true, run: () => setSpend(true), testId: "coordinator-spend" },
+    pinItem(pin, pinRoom, "Coordinator", { divider: true }),
+  ].filter(Boolean) as MenuItem[]
+  return (
+    <>
+      <Button
+        ref={trigger}
+        size="sm"
+        variant="ghost"
+        className="px-1.5"
+        aria-label="Coordinator menu"
+        title="More"
+        aria-haspopup="menu"
+        aria-expanded={menu}
+        data-testid="coordinator-menu"
+        onClick={() => {
+          setPinRoom(pinShown(probe.current))
+          setMenu(!menu)
+        }}
+      >
+        <MoreHorizontal className="h-4 w-4" />
+      </Button>
+      <span ref={probe} aria-hidden className={PIN_PROBE} />
+      {menu && <MessageMenu trigger={trigger} items={items} onClose={() => setMenu(false)} label="Coordinator" tall />}
+      {spend && <SpendSheet scope={cost} onClose={() => setSpend(false)} />}
     </>
   )
 }

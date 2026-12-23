@@ -1,7 +1,7 @@
 // One URL-backed view in the shared side panel. History records the conversation trail without stacking views.
 import { useLocationProperty } from "wouter/use-browser-location"
 
-export const OVERLAY_PARAMS = ["session", "captain", "schedule"] as const
+export const OVERLAY_PARAMS = ["session", "captain"] as const
 /** Panels stacked to the right of a session's (lib/panelStack.ts): task ids, comma separated. */
 export const STACK_PARAM = "stack"
 /** A query string with its stack's commas left readable (URLSearchParams writes them as %2C). */

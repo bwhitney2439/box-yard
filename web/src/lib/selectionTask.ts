@@ -90,7 +90,7 @@ function contextLines(source: SelectionTaskSource, place?: SelectionPlace): stri
   } else {
     lines.push("- In this chat (the Coordinator's)")
   }
-  if (place?.thread) lines.push(`- In a side thread (${place.thread.id}) about: “${oneLine(place.thread.quote, 200)}”`)
+  if (place?.thread) lines.push(`- In a thread (${place.thread.id}) about: “${oneLine(place.thread.quote, 200)}”`)
   if (place?.messageId) lines.push(`- Message: ${place.messageId}`)
   return lines
 }

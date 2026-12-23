@@ -12,7 +12,7 @@ import { projectDefaultsLine, type ProjectDefaults } from "./projectDefaults.js"
 import { updatesBlock } from "./noticeBatch.js"
 import { DirectMessageDigests } from "./directMessageDigests.js"
 import { withOwner } from "../shared/owner.js"
-import type { Attachment, CaptainToolResult, ChatMessage, CompactionTaskSnapshot, ContextUsage, Effort, OrchestratorState, ScheduleRun, Task } from "../shared/types.js"
+import type { Attachment, CaptainToolResult, ChatMessage, ChatRuns, CompactionTaskSnapshot, ContextUsage, Effort, OrchestratorState, Task, ThreadPicks } from "../shared/types.js"
 import { uploadsDir } from "./uploads.js"
 import { BadRequestError, queuedChatError, type QueuedChatChange } from "./store.js"
 import { compactThreshold, type SettingsStore } from "./settings.js"
@@ -41,7 +41,10 @@ import { sessionLineMeta, type ThreadHost } from "./sideThreads.js"
 import { MISSING_SESSION, codexErrorText } from "./codex.js"
 import { CHAT_ALLOWED_TOOLS, CHAT_TOOLS, attachedImages, chatClaudeLogin, codexAttachmentNote, codexChatLaunch, codexManagerNote, type ChatLaunch, type OwnClaudeLogin } from "./chatAgent.js"
 import { limitsOf, recordLimits } from "./loginLimits.js"
-import { codexModel, type ManagerCli } from "../shared/agentCli.js"
+import type { ManagerCli } from "../shared/agentCli.js"
+import { chatRun, chatRuns, readChatPicks, settingsModel, writeChatPicks, type ChatRun } from "./chatRuns.js"
+import { checkPicks } from "./sideThreads.js"
+import { notAddedMessage } from "../shared/plugins.js"
 import { TurnClock, turnTiming, type McpHandshakes } from "./turnTimings.js"
 import { retryOnNextLogin, rotationLoginRef, type AgentLogins, type PickedLogin } from "./agentLogins.js"
 import { isCredentialsLogin } from "../shared/agentLogins.js"
@@ -71,7 +74,7 @@ const STOPPED_KEY = "orchestrator_stopped"
 const MAX_THRESHOLD_SHARE = 0.95
 
 /** Tools that create something, and the id prefix of what they create. */
-const CREATES: Record<string, string> = { create_task: "task", create_project: "prj", create_schedule: "sch" }
+const CREATES: Record<string, string> = { create_task: "task", create_project: "prj" }
 
 /** The id a create_* tool result names (the first id with the tool's prefix), or null. */
 export function createdId(tool: string, content: unknown): string | null {
@@ -128,8 +131,6 @@ interface RunAsk {
   trigger?: string | null
   /** The oldest message or update it answers. */
   requestedAt?: number | null
-  /** Only task updates and Captain replies to relay, no message from Cody: Settings' relay model may run it. */
-  relay?: boolean
 }
 
 /** Tell the orchestrator where Cody's attached files are, and how to pass them on. */
@@ -162,8 +163,6 @@ export class Orchestrator {
   turnPicks: TurnPicks = NO_PICKS
   /** Set by stop(): the database closes right after, so a turn still winding down must not touch it. */
   private stopped = false
-  /** Model-only notes for queued scheduled runs, by run id. The queue itself lives in the schedule_runs table. */
-  private readonly runNotes = new Map<string, string>()
   private child: ChildProcess | null = null
   /** What `child` is running: only a turn can be stopped. */
   private childKind: RunKind | null = null
@@ -202,15 +201,41 @@ export class Orchestrator {
 
   private readonly mcp: { url: string; token: string }
 
-  /** The CLI the Coordinator runs on now (Settings › Coordinator). */
-  private cli(): ManagerCli {
-    return this.settings.get().orchestratorCli
+  /** Which harnesses the owner has added (Settings › Plugins), set by app.ts: a chat pick on a removed one is dropped. */
+  harnessAllowed: (cli: ManagerCli) => boolean = () => true
+
+  /** What it runs on now: its chat's own picks (server/chatRuns.ts) over Settings › Coordinator. */
+  private runsOn(): ChatRun {
+    return chatRun(this.settings.get(), false, readChatPicks(this.store, null), this.harnessAllowed)
   }
 
-  /** Its model: Settings › Coordinator › Model, or its Codex model when it runs on Codex (null: Codex's default). */
+  /** The CLI the Coordinator runs on now. */
+  private cli(): ManagerCli {
+    return this.runsOn().cli
+  }
+
+  /** Its model: the chat's pick, else Settings' for its CLI (null: Codex's default). */
   private model(): string | null {
-    const st = this.settings.get()
-    return st.orchestratorCli === "codex" ? codexModel(null, st.orchestratorCodexModel) : st.orchestratorModel
+    return this.runsOn().model
+  }
+
+  /** What its chat runs on, with its own picks (OrchestratorState.runs). */
+  chatRuns(): ChatRuns {
+    return chatRuns(this.settings.get(), false, readChatPicks(this.store, null), this.harnessAllowed)
+  }
+
+  /** Pick what its chat runs on (null: Settings'); its next turn runs there. Settings stay as they are. */
+  setChatPicks(picks: ThreadPicks): ChatRuns {
+    const checked = checkPicks(picks)
+    if (checked.harness && !this.harnessAllowed(checked.harness)) throw new BadRequestError(notAddedMessage(checked.harness))
+    writeChatPicks(this.store, null, checked)
+    this.publishState()
+    return this.chatRuns()
+  }
+
+  /** Settings changed: what its chat runs on may have too. */
+  settingsChanged() {
+    this.publishState()
   }
   /** The MCP handshakes /mcp saw, to split a run's start-up into process start and MCP connect. */
   private readonly handshakes: McpHandshakes | null
@@ -250,7 +275,7 @@ export class Orchestrator {
   }
 
   /**
-   * The connectors this run gets: the Coordinator's, with OAuth tokens refreshed when they have under 45 minutes left.
+   * The connectors this run gets: the Coordinator's, with their tokens and secret env vars.
    * Every kind of run gets the same, so a summary or /compact keeps the turn's tools (and its prompt cache); only a
    * turn may call them (claudeArgs). Codex runs get none yet.
    */
@@ -326,20 +351,10 @@ export class Orchestrator {
     return msg
   }
 
-  /**
-   * Queue a scheduled prompt (a `queued` schedule_runs row). It is injected into
-   * the chat once no turn is running, so two orchestrator turns never overlap.
-   */
-  enqueueScheduled(runId: string, notes?: string) {
-    if (notes) this.runNotes.set(runId, notes)
-    void this.drain()
-  }
-
-  /** On startup: runs that were mid-turn when the server stopped are failed; queued ones are delivered, and so are queued messages. */
-  resumeScheduled() {
-    for (const r of this.store.listScheduleRuns({ status: ["running"] })) this.finishScheduledRun(r.id, "Box Yard restarted before this run finished.")
+  /** On startup: messages queued when the server stopped are delivered. */
+  resumeQueued() {
     if (this.store.queuedChatIds().length) this.pending = true
-    if (this.pending || this.store.listScheduleRuns({ status: ["queued"], limit: 1 }).length) void this.drain()
+    if (this.pending) void this.drain()
   }
 
   /**
@@ -413,6 +428,7 @@ export class Orchestrator {
       lastCompaction: lastCompaction(this.compactionsDir),
       compactionsDir: this.compactionsDir,
       error: this.lastError,
+      runs: this.chatRuns(),
     }
   }
 
@@ -599,12 +615,13 @@ export class Orchestrator {
       readRules: () => this.readRules(),
       cli: () => this.cli(),
       model: () => this.model(),
-      effort: () => this.settings.get().orchestratorEffort,
+      effort: () => this.runsOn().effort,
       compactionsDir: this.compactionsDir,
       caller: { kind: "coordinator" },
       claudeLogin: () => this.claudeLogin(),
       extraEnv: () => coordinatorExtraEnv(this.env()),
-      login: () => (this.cli() === "claude" && this.claudeLogin() ? null : (this.logins?.heldBy("coordinator", this.cli()) ?? null)),
+      modelFor: (cli) => settingsModel(this.settings.get(), false, cli),
+      login: (cli = this.cli()) => (cli === "claude" && this.claudeLogin() ? null : (this.logins?.heldBy("coordinator", cli) ?? null)),
       usage: { source: "orchestrator", projectId: null },
       taskState: (task) => tasksState([task], this.stateOptions(), TASK_THREAD_HEADING),
       statusOnly: (projectId) => this.statusOnly(projectId),
@@ -632,7 +649,7 @@ export class Orchestrator {
     this.running = true
     this.hub.broadcast({ type: "chat.busy", busy: true })
     try {
-      while (!this.stopped && (this.pending || this.wakeWanted || this.compactWanted || this.nextScheduledRun())) {
+      while (!this.stopped && (this.pending || this.wakeWanted || this.compactWanted)) {
         // A turn after a stopped one (for a message queued meanwhile): the chats showed idle from the Stop.
         if (this.stopShown) {
           this.stopShown = false
@@ -645,8 +662,6 @@ export class Orchestrator {
           this.pending = false
           this.wakeWanted = false
           await this.turn()
-        } else if (this.nextScheduledRun()) {
-          await this.scheduledTurn(this.nextScheduledRun()!)
         } else {
           this.wakeWanted = false
           await this.autoTurn()
@@ -662,39 +677,6 @@ export class Orchestrator {
       this.hub.broadcast({ type: "chat.busy", busy: false })
       this.publishState()
     }
-  }
-
-  /** The oldest queued scheduled run, if any. */
-  private nextScheduledRun() {
-    const queued = this.store.listScheduleRuns({ status: ["queued"] })
-    return queued.length ? queued[queued.length - 1]! : null
-  }
-
-  private finishScheduledRun(id: string, error?: string) {
-    const run = this.store.updateScheduleRun(id, { status: error ? "failed" : "done", error: error ?? null, finishedAt: Date.now() })
-    this.runNotes.delete(id)
-    this.hub.broadcast({ type: "schedule.run", run })
-  }
-
-  /** Inject a scheduled prompt into the chat as a labeled message and handle it like a message from Cody. */
-  private async scheduledTurn(queued: ScheduleRun) {
-    const msg = this.store.addChat("user", queued.prompt, { scheduleId: queued.scheduleId, scheduleRunId: queued.id })
-    this.hub.broadcast({ type: "chat.message", message: msg })
-    const run = this.store.updateScheduleRun(queued.id, { status: "running", startedAt: Date.now(), chatMessageId: msg.id })
-    this.hub.broadcast({ type: "schedule.run", run })
-    // This message is answered by this turn, not by Cody's next one.
-    this.store.setKv("orchestrator_last_turn_at", String(Date.now() + 1))
-    const notices = this.takeNotices()
-    const notes = this.runNotes.get(queued.id)
-    const prompt = [
-      updatesBlock("Box Yard updates since your last turn", notices),
-      queued.prompt,
-      `(${withOwner("This is a scheduled message from Box Yard, not a new message from Cody.", this.owner())} ${notes ?? ""} ${withOwner("Handle it as if Cody had sent it: do the work, and reply with what Cody should see.", this.owner())})`,
-    ]
-      .filter(Boolean)
-      .join("\n\n")
-    const result = await this.runPrompt(prompt, { trigger: "schedule", requestedAt: queued.dueAt })
-    this.finishScheduledRun(queued.id, result.ok ? undefined : result.error.slice(0, 500))
   }
 
   private owner(): string {
@@ -742,7 +724,7 @@ export class Orchestrator {
           this.owner(),
         ),
       ].join("\n\n"),
-      { trigger: "updates", requestedAt, relay: true },
+      { trigger: "updates", requestedAt },
     )
   }
 
@@ -798,14 +780,10 @@ export class Orchestrator {
     return { store: this.store, prs: this.prs, sealed: (t: Task) => this.statusOnly(t.projectId), projectNames: new Map(projects.map((p) => [p.id, p.name])), projectDefaults: defaults }
   }
 
-  /** The model and effort a run uses: Settings' relay pair for a relay-only turn when it's on, else the Coordinator's. */
-  private modelFor(kind: RunKind, ask: RunAsk): { model: string; effort: Effort } {
-    const st = this.settings.get()
-    // On Codex every turn runs on its Codex model: the relay pair is a Claude model. "" is Codex's own default.
-    if (st.orchestratorCli === "codex") return { model: this.model() ?? "", effort: st.orchestratorEffort }
-    const relay = st.orchestratorRelay
-    if (kind === "turn" && ask.relay && relay.enabled) return { model: relay.model, effort: relay.effort }
-    return { model: st.orchestratorModel, effort: st.orchestratorEffort }
+  /** The model and effort a run uses: its chat's picks over Settings. On Codex, "" is Codex's own default. */
+  private modelFor(): { model: string; effort: Effort } {
+    const r = this.runsOn()
+    return { model: r.model ?? "", effort: r.effort }
   }
 
   /** A one-glance view of the yard, so the orchestrator never works from stale memory. */
@@ -885,7 +863,7 @@ export class Orchestrator {
         role: "coordinator",
         kind: r.kind,
         sessionId: r.sessionId,
-        model: r.model ?? this.settings.get().orchestratorModel,
+        model: r.model ?? this.model() ?? "codex",
         effort: r.effort,
         trigger: r.kind === "turn" ? (r.ask.trigger ?? null) : "compaction",
         resumed: r.resume,
@@ -905,7 +883,7 @@ export class Orchestrator {
 
   /** Arguments for the claude CLI, by kind of run. Settings are read here, so changes apply from the next run. */
   private claudeArgs(kind: RunKind, sessionId: string, resume: boolean, ask: RunAsk = {}, connectors: SessionConnectors = NO_SESSION_CONNECTORS): string[] {
-    const { model: modelName, effort } = this.modelFor(kind, ask)
+    const { model: modelName, effort } = this.modelFor()
     const session = resume ? ["--resume", sessionId] : ["--session-id", sessionId]
     const model = ["--model", modelName]
     // Every kind of run sends the turn's tools, system prompt and effort, so the summary and /compact passes
@@ -937,8 +915,8 @@ export class Orchestrator {
   /** Box Yard's part of the system prompt. Settings are read here, so changes apply from the next run. */
   private systemPrompt(): string {
     const st = this.settings.get()
-    const base = `${withOwner(ORCHESTRATOR_PROMPT, st.ownerName)}\n\n${routingInstructions(this.c.dataDir, st)}\n\n${this.historyPrompt()}`
-    return st.orchestratorCli === "codex" ? `${base}\n\n${codexManagerNote(st.ownerName)}` : base
+    const base = `${withOwner(ORCHESTRATOR_PROMPT, st.ownerName)}\n\n${routingInstructions(st)}\n\n${this.historyPrompt()}`
+    return this.cli() === "codex" ? `${base}\n\n${codexManagerNote(st.ownerName)}` : base
   }
 
   private historyPrompt(): string {
@@ -955,9 +933,8 @@ export class Orchestrator {
 
   /** How this run starts: Claude Code with its flags, or Codex (which has no /compact or /context: see doCompact). */
   private launch(kind: RunKind, sessionId: string, resume: boolean, ask: RunAsk, login: PickedLogin | null, connectors: SessionConnectors = NO_SESSION_CONNECTORS): ChatLaunch {
-    const st = this.settings.get()
-    if (st.orchestratorCli === "codex") {
-      const { model, effort } = this.modelFor(kind, ask)
+    if (this.cli() === "codex") {
+      const { model, effort } = this.modelFor()
       return codexChatLaunch({
         c: this.c,
         credentials: login && this.logins ? this.logins.codexCredentials(login) : this.settings.credentials,
@@ -987,7 +964,7 @@ export class Orchestrator {
     return { cli: "claude", bin: bin!, args: [...pre, ...this.claudeArgs(kind, sessionId, resume, ask, connectors)], env, translate: null, after() {}, login: loginRef }
   }
 
-  /** One run of the CLI, with the connectors it gets put together (and refreshed) first. */
+  /** One run of the CLI, with the connectors it gets put together first. */
   private async run(prompt: string, sessionId: string, resume: boolean, kind: RunKind = "turn", ask: RunAsk = {}): Promise<RunResult> {
     const connectors = await this.sessionConnectors()
     return this.spawnRun(prompt, sessionId, resume, kind, ask, connectors)
@@ -1004,7 +981,7 @@ export class Orchestrator {
       const login = this.cli() === "claude" && this.claudeLogin() ? null : (this.logins?.pick({ harness: this.cli(), holder: "coordinator", resume: resume || kind !== "turn" }) ?? null)
       const launch = this.launch(kind, sessionId, resume, ask, login, connectors)
       const cliName = launch.cli === "codex" ? `codex (${this.c.codexBin})` : `claude (${this.c.claudeBin})`
-      const { model: runModel, effort } = this.modelFor(kind, ask)
+      const { model: runModel, effort } = this.modelFor()
       const clock = new TurnClock()
 
       let child: ChildProcess
@@ -1101,7 +1078,7 @@ export class Orchestrator {
           return
         }
         if (msg.type === "user" && Array.isArray(msg.message?.content)) {
-          // A create_* result names the new task/project/schedule; the chat's tool line links to it.
+          // A create_* result names the new task or project; the chat's tool line links to it.
           // A Captain tool's result keeps the project and the Captain's reply, shown when the line is expanded.
           for (const b of msg.message.content) {
             const m = b?.type === "tool_result" && !b.is_error ? created.get(b.tool_use_id) : undefined

@@ -1,7 +1,8 @@
 // Pure helpers for the settings dialog: its categories, the `?settings=` deep link, and unsaved-change tracking.
 import type { Settings } from "../../../shared/types"
+import { has, type PluginState, type RunnerPlugin } from "../../../shared/plugins"
 
-export type SettingsSection = "orchestrator" | "projects" | "agents" | "runners" | "local" | "upstash" | "credentials" | "identities" | "connectors" | "runpod" | "vast" | "daytona" | "docker" | "machines" | "hooks" | "limits" | "costs" | "notifications" | "voice" | "appearance" | "about"
+export type SettingsSection = "plugins" | "orchestrator" | "captains" | "agents" | "shared" | "projects" | "runners" | "local" | "upstash" | "credentials" | "identities" | "connectors" | "runpod" | "vast" | "daytona" | "docker" | "machines" | "hooks" | "limits" | "costs" | "notifications" | "voice" | "appearance" | "about"
 
 export interface SectionInfo {
   key: SettingsSection
@@ -15,45 +16,40 @@ export interface SectionInfo {
 
 export const SETTINGS_SECTIONS: SectionInfo[] = [
   {
+    key: "plugins",
+    label: "Plugins",
+    description: "Which harnesses (Claude Code, Codex, Cursor, OpenCode) and box providers Box Yard shows. Nothing else appears.",
+    fields: [],
+  },
+  {
     key: "orchestrator",
     label: "Coordinator",
-    description: "The Coordinator chat and every project's Captain: agent, model, the Coordinator's env vars, icon, notes, compaction, merges.",
-    fields: [
-      "orchestratorCli",
-      "orchestratorModel",
-      "orchestratorCodexModel",
-      "orchestratorEffort",
-      "orchestratorAutoCompact",
-      "orchestratorRelay",
-      "captainCli",
-      "captainModel",
-      "captainCodexModel",
-      "captainEffort",
-      "captainWarmProcess",
-      "captainWarmIdleMinutes",
-      "captainStreamReplies",
-      "captainIcon",
-      "quickQuestionModel",
-      "quickQuestionEffort",
-      "notesRetroEnabled",
-      "notesMaxCount",
-      "notesMaxTokens",
-      "autoDoneOnMerge",
-      "closeIssuesOnMerge",
-      "prCommentMinutes",
-    ],
+    description: "The Coordinator chat's agent, model, effort and env vars.",
+    fields: ["orchestratorCli", "orchestratorModel", "orchestratorCodexModel", "orchestratorEffort"],
+  },
+  {
+    key: "captains",
+    label: "Captains",
+    description: "Defaults for each project's Captain, including its agent, warm process, replies and icon.",
+    fields: ["captainCli", "captainModel", "captainCodexModel", "captainEffort", "captainWarmProcess", "captainWarmIdleMinutes", "captainStreamReplies", "captainIcon"],
+  },
+  {
+    key: "agents",
+    label: "Tasks and sub-tasks",
+    description: "Task agent defaults, sub-task limits and what happens when pull requests merge.",
+    fields: ["agentCli", "agentModel", "agentCodexModel", "agentCursorModel", "agentOpencodeModel", "agentCodexEffort", "agentEffort", "agentAutoCompact", "subtaskMaxDepth", "subtaskMaxChildren", "autoDoneOnMerge", "closeIssuesOnMerge", "prCommentMinutes"],
+  },
+  {
+    key: "shared",
+    label: "Shared settings",
+    description: "Your name, quick questions, auto-compaction for the Coordinator and Captains, and Claude Code telemetry.",
+    fields: ["ownerName", "orchestratorAutoCompact", "quickQuestionModel", "quickQuestionEffort", "claudeTelemetry"],
   },
   {
     key: "projects",
     label: "Projects",
-    description: "Each project's repo, env vars, identity, runner and limits, in its own form.",
-    fields: [],
-  },
-  {
-    key: "agents",
-    label: "Box agents",
-    description: "Defaults for the agents that work on tasks: Claude Code, Codex, Cursor or OpenCode.",
-    fields: ["ownerName", "agentCli", "agentModel", "agentCodexModel", "agentCursorModel", "agentOpencodeModel", "agentCodexEffort", "agentEffort", "agentRoutingConfig", "agentAutoCompact", "claudeTelemetry", "subtaskMaxDepth", "subtaskMaxChildren"],
+    description: "Each project's settings, plus defaults for project notes.",
+    fields: ["notesRetroEnabled", "notesMaxCount", "notesMaxTokens"],
   },
   {
     key: "runners",
@@ -89,8 +85,8 @@ export const SETTINGS_SECTIONS: SectionInfo[] = [
   },
   {
     key: "connectors",
-    label: "Connectors",
-    description: "Other MCP servers, like Gmail, Notion or Linear, and who gets them.",
+    label: "MCP servers",
+    description: "Other MCP servers, like Notion, Linear or Gmail, their secrets and who gets them.",
     fields: [],
   },
   {
@@ -134,13 +130,13 @@ export const SETTINGS_SECTIONS: SectionInfo[] = [
     key: "hooks",
     label: "Hooks",
     description:
-      "Global hooks: automations the Coordinator runs on every project's task events. Project hooks are on each project's Hooks tab.",
+      "Global hooks: automations the Coordinator runs on every project's task events, or at set times for recurring work. Project hooks are on each project's Hooks tab.",
     fields: [],
   },
   {
     key: "limits",
     label: "Boxes & limits",
-    description: "The box pool, tasks at once, disk and memory headroom, cleanup, mirrors and git pushes.",
+    description: "Local task concurrency, memory guardrails, cleanup, cloud boxes and git pushes.",
     fields: [
       "maxBoxes",
       "boxCreateConcurrency",
@@ -194,10 +190,20 @@ export const SETTINGS_SECTIONS: SectionInfo[] = [
 ]
 
 /** One hierarchy drives navigation, provider groups and search breadcrumbs. Leaf IDs keep old deep links working. */
-export const SETTINGS_TOP_SECTIONS = SETTINGS_SECTIONS.filter((s) => !s.parent)
+export const SETTINGS_GROUPS: { label: string; sections: SettingsSection[] }[] = [
+  { label: "Roles", sections: ["plugins", "orchestrator", "captains", "agents"] },
+  { label: "Everyday", sections: ["shared", "projects", "limits", "voice"] },
+  { label: "Boxes & runners", sections: ["runners", "costs"] },
+  { label: "Integrations", sections: ["credentials", "identities", "connectors", "hooks"] },
+  { label: "App", sections: ["notifications", "appearance", "about"] },
+]
+export const SETTINGS_TOP_SECTIONS = SETTINGS_GROUPS.flatMap((group) => group.sections.map((key) => SETTINGS_SECTIONS.find((s) => s.key === key)!))
 export const RUNNER_SECTIONS = SETTINGS_SECTIONS.filter((s) => s.parent === "runners")
 export function settingsRoot(section: SettingsSection): SettingsSection {
   return SETTINGS_SECTIONS.find((s) => s.key === section)!.parent ?? section
+}
+export function settingsGroup(section: SettingsSection): string {
+  return SETTINGS_GROUPS.find((group) => group.sections.includes(settingsRoot(section)))!.label
 }
 export function settingsPath(section: SettingsSection): string[] {
   const info = SETTINGS_SECTIONS.find((s) => s.key === section)!
@@ -209,7 +215,7 @@ export const SETTINGS_PARAM = "settings"
 export const DEFAULT_SECTION: SettingsSection = "orchestrator"
 
 /** Other words for a section, in `?settings=` links and the command palette. */
-export const ALIASES: Record<string, SettingsSection> = { theme: "appearance", display: "appearance", runner: "runners", where: "runners", providers: "runners", identity: "identities", accounts: "identities", connector: "connectors", mcp: "connectors", oauth: "connectors", integrations: "connectors", gmail: "connectors", signing: "identities", keys: "credentials", credential: "credentials", setup: "credentials", tokens: "credentials", hook: "hooks", automations: "hooks", boxes: "limits", agent: "agents", workers: "agents", cost: "costs", usage: "costs", budget: "costs", spend: "costs", meter: "costs", speech: "voice", tts: "voice", gpu: "runners", gpus: "runners", default: "runners", vastai: "vast", "vast.ai": "vast", sandbox: "daytona", sandboxes: "daytona", container: "docker", containers: "docker" }
+export const ALIASES: Record<string, SettingsSection> = { theme: "appearance", display: "appearance", runner: "runners", where: "runners", providers: "runners", identity: "identities", accounts: "identities", connector: "connectors", mcp: "connectors", "mcp servers": "connectors", integrations: "connectors", gmail: "connectors", signing: "identities", keys: "credentials", credential: "credentials", setup: "credentials", tokens: "credentials", hook: "hooks", automations: "hooks", boxes: "limits", memory: "limits", ram: "limits", agent: "agents", workers: "agents", "box agents": "agents", captain: "captains", cost: "costs", usage: "costs", budget: "costs", spend: "costs", meter: "costs", speech: "voice", tts: "voice", gpu: "runners", gpus: "runners", default: "runners", vastai: "vast", "vast.ai": "vast", sandbox: "daytona", sandboxes: "daytona", container: "docker", containers: "docker" }
 
 /** The section a `?settings=` value points at; unknown or empty values fall back to the first one. */
 export function parseSection(value: string | null | undefined): SettingsSection {
@@ -318,4 +324,13 @@ export function savePatch(draft: Settings, current: Settings | null | undefined,
   const patch: Partial<Settings> = { ...draft }
   for (const k of SAVED_WHEN_EDITED) if (current && draft[k] === current[k] && !keep.includes(k)) delete patch[k]
   return patch
+}
+
+/** The Settings pages of one box provider (Settings › Box providers' cards): shown only once it's added. */
+export const SECTION_PLUGIN: Partial<Record<SettingsSection, RunnerPlugin>> = { local: "local", upstash: "upstash", docker: "docker", daytona: "daytona", machines: "ssh", runpod: "runpod", vast: "vast" }
+
+/** Whether a section is shown: a provider's own page only when it's added (while loading, none of them). */
+export const sectionAdded = (section: SettingsSection, plugins: PluginState | undefined) => {
+  const plugin = SECTION_PLUGIN[section]
+  return !plugin || has(plugins, plugin)
 }

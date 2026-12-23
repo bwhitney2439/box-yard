@@ -64,13 +64,13 @@ stateDiagram-v2
 ## 🔧 Technical overview <a id="technical-overview"></a>
 
 - **The line that mattered.** `server/<file>.ts or web/src/<file>.tsx` — <what the old code did and what the new code does, two sentences>.
-- **Why it was missed.** <The test gap or the environment difference.>
+- **Why it was missed.** <The check that missed it, or the environment difference.>
 - **Why not <the obvious alternative>.** <One sentence.>
 
 ## 🧪 Proof <a id="proof"></a>
 
-- **Regression test.** `<test_name>` in `server/<file>.ts or web/src/<file>.tsx` — fails on `origin/main`, passes here.
-- **Gate.** <`npm run typecheck`, `npm run build` and `npm run test:fast` green on committed, stable HEAD; or what did not run and why.>
+- **Reproduced and fixed.** <How the bug was shown on `origin/main` and gone here: a screenshot, a command's output, a throwaway test deleted before the commit.>
+- **Gate.** <`npm run typecheck` and `npm run build` green on committed, stable HEAD; or what did not run and why.>
 
 ## 📝 Notes <a id="notes"></a>
 
