@@ -1,6 +1,6 @@
 // The panels beside the chat (OverlayHost), left to right, like columns in a file browser: `?session=<task>&stack=
-// <a>,<b>` opens the task, then a beside it, then b. Each panel has a ref: a task's id, or `captain.<project>` /
-// `schedule.<id>` for a Captain or a schedule among them. The first panel is the overlay's own param
+// <a>,<b>` opens the task, then a beside it, then b. Each panel has a ref: a task's id, or `captain.<project>` for
+// a Captain among them. The first panel is the overlay's own param
 // (lib/overlays.ts), the rest are the stack. Which panels an opening leaves follows the pins (lib/columns.ts):
 // on a desktop just the pinned ones, in the tree's order; on a phone it takes the rightmost panel's place, and a
 // sub-task link opens beside its task (openBeside) for the crumbs to step back up (lib/treeNav.ts). Where only one
@@ -15,17 +15,17 @@ export { STACK_PARAM }
 /** Opening a panel adds a history entry; this marks it, so closing it can step back over it. */
 const STACK_MARK = "boxyardStack"
 const MARK = "boxyardOverlay"
-const PANEL_REF = /^(?:(?:captain|schedule)\.)?[\w-]{1,64}$/
+const PANEL_REF = /^(?:captain\.)?[\w-]{1,64}$/
 
 const currentHref = () => location.pathname + location.search + location.hash
 
-/** A view's panel ref: a task's id as it is, a Captain's or a schedule's with its kind first. */
+/** A view's panel ref: a task's id as it is, a Captain's with its kind first. */
 export const refOf = (view: Overlay): string => (view.kind === "session" ? view.id : `${view.kind}.${view.id}`)
 
 /** The view a panel ref shows. */
 export function viewOf(ref: string): Overlay {
-  const m = /^(captain|schedule)\.(.+)$/.exec(ref)
-  return m ? { kind: m[1] as "captain" | "schedule", id: m[2]! } : { kind: "session", id: ref }
+  const m = /^captain\.(.+)$/.exec(ref)
+  return m ? { kind: "captain", id: m[1]! } : { kind: "session", id: ref }
 }
 
 /** The panels after the first in `href`. Only beside an open view. */

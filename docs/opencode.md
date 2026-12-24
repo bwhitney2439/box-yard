@@ -4,7 +4,7 @@ Box Yard supports **OpenCode 1.19.5** as a task harness alongside Claude Code, C
 
 ## Choose OpenCode
 
-- Settings › Box agents › Agent: OpenCode. **OpenCode model** is an independent default and stays a draft until Save.
+- Settings › Tasks and sub-tasks › Agent: OpenCode. **OpenCode model** is an independent default and stays a draft until Save.
 - Project › Settings › Agent: OpenCode, or choose it for one task in the New task dialog.
 - `!opencode` in a chat selects it for tasks that message creates. The model submenu offers the saved OpenCode model, when set.
 - `create_task` / `create_tasks`: `agent: "opencode"`. A new task with a `provider/model` ID also selects OpenCode unless an agent was explicitly chosen.
@@ -12,7 +12,7 @@ Box Yard supports **OpenCode 1.19.5** as a task harness alongside Claude Code, C
 
 Use `provider/model`, optionally followed by `#variant`, for example `example/model#high`. List real IDs with `opencode models` on the runner; Box Yard does not invent a catalog or validate account access by making a model request. `#variant` becomes the CLI's separate `--variant` flag. There is no generic Effort setting for OpenCode: omit `effort`. Unknown providers/models fail through the CLI rather than switching harnesses or models. Before passing a #variant, Box Yard checks the runner’s `opencode models <provider> --verbose` metadata and fails before generation if the variant is absent or cannot be verified; v1 itself would silently ignore an unknown variant. An empty model uses OpenCode's automatic default in the isolated task profile, **not** a model from your host's OpenCode configuration.
 
-The usual task/project/settings/routing precedence applies to models. OpenCode accepts provider-qualified models only; an incompatible routing entry fails with an actionable error. Claude/Codex defaults are never passed to OpenCode. Box Yard's auto-compact threshold is not passed; OpenCode manages its own context.
+The usual task/settings precedence applies to models. OpenCode accepts provider-qualified models only; an incompatible model fails with an actionable error. Claude/Codex defaults are never passed to OpenCode. Box Yard's auto-compact threshold is not passed; OpenCode manages its own context.
 
 ## Provider API credentials
 

@@ -32,9 +32,9 @@ export function isClaudeModel(model: string | null | undefined): boolean {
   return Boolean(model && /^(claude|opus|sonnet|haiku|fable)\b/i.test(model.trim()))
 }
 
-/** An OpenAI model id Codex runs (gpt-6.1-sol, gpt-5.6-terra, o3, codex-mini…): Claude Code can't run it. */
+/** An OpenAI model id or Codex's Sol routing shorthand: Claude Code can't run it. */
 export function isOpenAiModel(model: string | null | undefined): boolean {
-  return Boolean(model && /^(gpt-|o\d|codex)/i.test(model.trim()))
+  return isCodexSolAlias(model) || Boolean(model && /^(gpt-|o\d|codex)/i.test(model.trim()))
 }
 
 /**
@@ -47,7 +47,8 @@ export function isCursorOnlyModel(model: string | null | undefined): boolean {
 }
 
 /** The CLI a model belongs to, when its name says; null for a name no CLI owns (a custom alias). */
-export function cliForModel(model: string | null | undefined): AgentCli | null {
+export function cliForModel(model: string | null | undefined, knownCodex?: (id: string) => boolean): AgentCli | null {
+  if (model && knownCodex?.(model)) return "codex"
   return isOpenCodeModel(model) ? "opencode" : isClaudeModel(model) ? "claude" : isOpenAiModel(model) ? "codex" : isCursorOnlyModel(model) ? "cursor" : null
 }
 
@@ -55,17 +56,43 @@ export function cliForModel(model: string | null | undefined): AgentCli | null {
  * The model a Codex run requests: `chosen` (a task's or the route's) unless it is a Claude model,
  * else the Codex model setting. An explicitly saved empty setting keeps the CLI's own default.
  */
-export function codexModel(chosen: string | null | undefined, setting: string | null | undefined): string | null {
-  if (chosen && !isClaudeModel(chosen) && !isCursorOnlyModel(chosen) && !isOpenCodeModel(chosen)) return chosen.trim()
-  return setting == null ? DEFAULT_CODEX_MODEL : setting.trim() || null
+export function codexModel(chosen: string | null | undefined, setting: string | null | undefined, models?: readonly CodexModel[]): string | null {
+  const model = chosen?.trim()
+  const requested = model && (models?.some((m) => m.id === model) || (!isClaudeModel(model) && !isCursorOnlyModel(model) && !isOpenCodeModel(model)))
+    ? model
+    : (setting ?? DEFAULT_CODEX_MODEL).trim()
+  return models && isCodexSolAlias(requested) ? latestCodexSol(models)?.id ?? null : requested || null
 }
+
+export const isCodexSolAlias = (model: string | null | undefined): boolean => model?.trim().toLowerCase() === "sol"
 
 export const DEFAULT_CODEX_MODEL = "gpt-6.1-sol"
 export const DEFAULT_CODEX_EFFORT = "xhigh" as const
 export const CODEX_EFFORTS = [...EFFORTS, "ultra"] as const
 
+export interface CodexModel {
+  id: string
+  label: string
+  efforts: readonly (typeof CODEX_EFFORTS)[number][]
+  defaultEffort?: (typeof CODEX_EFFORTS)[number]
+  isDefault?: boolean
+}
+
+export interface CodexModelCatalog {
+  models: readonly CodexModel[]
+  source: "cli" | "fallback"
+  fetchedAt: number | null
+}
+
+/** A versioned Sol family request, not a fabricated model id. Compare numeric versions, not CLI display order. */
+export function latestCodexSol(models: readonly CodexModel[]): CodexModel | undefined {
+  const sol = models.filter((m) => /^gpt-\d+(?:\.\d+)*-sol$/i.test(m.id))
+  return sol.reduce<CodexModel | undefined>((newest, m) =>
+    !newest || m.id.localeCompare(newest.id, "en", { numeric: true }) > 0 ? m : newest, undefined)
+}
+
 /** Visible account catalog cached by codex-cli 0.159.2 on 2026-11-03; provenance and limits: docs/codex-model-catalog.md. */
-export const CODEX_MODELS = [
+export const CODEX_MODELS: readonly CodexModel[] = [
   { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", efforts: CODEX_EFFORTS },
   { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", efforts: CODEX_EFFORTS },
   { id: "gpt-6-astra", label: "GPT-6 Astra", efforts: CODEX_EFFORTS },

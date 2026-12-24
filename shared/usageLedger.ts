@@ -19,7 +19,7 @@ export function localDayStarts(n: number, now: number): number[] {
   })
 }
 
-/** Who ran the LLM call: a task's agent (scheduled runs included), a Captain, the Coordinator, or a side question. */
+/** Who ran the LLM call: a task's agent, a Captain, the Coordinator, or a side question. */
 export const USAGE_ROLES = ["agent", "captain", "coordinator", "thread"] as const
 export type UsageRole = (typeof USAGE_ROLES)[number]
 export const USAGE_ROLE_LABEL: Record<UsageRole, string> = { agent: "Task agents", captain: "Captains", coordinator: "Coordinator", thread: "Side questions" }

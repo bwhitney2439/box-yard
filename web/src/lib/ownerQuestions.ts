@@ -1,7 +1,7 @@
 // Questions for Cody from a project's Captain, as Inbox items (docs/specs/inbox-owner-questions.md › Web UI): the
 // list (GET /api/owner-questions, kept live by the owner.question event), answering and dismissing them, and the
 // `?ask=oq_…` URL that opens one's answer sheet (OwnerQuestionSheet.tsx) on top of whatever is open, so Back closes it
-// and a notification can link to it. The rows are OwnerQuestionRows.tsx, in "Waiting on you".
+// and a notification can link to it. The rows are OwnerQuestionRows.tsx, in the sidebar's "Questions for you" box.
 //
 // The cache keeps an item closed in another tab (answered or dismissed there), so its row dims in place until the
 // list re-sorts (useStableOrder) and an open sheet says "Already answered". An item this tab answers or dismisses

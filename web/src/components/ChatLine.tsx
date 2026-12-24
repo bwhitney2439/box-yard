@@ -136,7 +136,7 @@ const CaptainToolLine = memo(function CaptainToolLine({ m }: { m: ChatMessage })
   )
 })
 
-/** A tool call, with the tasks, schedules or projects it's about linked by title. */
+/** A tool call, with the tasks or projects it's about linked by title. */
 export const ToolLine = memo(function ToolLine({ m }: { m: ChatMessage }) {
   if (CAPTAIN_TOOLS.has(m.content)) return <CaptainToolLine m={m} />
   return <PlainToolLine m={m} />
@@ -546,7 +546,7 @@ function ChatLineBody({
   standing: boolean
 }) {
   if (m.role === "user" && m.meta?.scheduleId) {
-    // A prompt injected by a Coordinator schedule, not typed by Cody.
+    // A prompt a Coordinator schedule injected (old chats: Schedules are gone, time hooks replaced them), not typed by Cody.
     return (
       <div id={`chat-${m.id}`} className="flex justify-end">
         <div className={cx(MESSAGE_BLOCK, "max-w-[85%] min-w-0 rounded-2xl rounded-br-md border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-sm whitespace-pre-wrap wrap-anywhere text-zinc-100")}>

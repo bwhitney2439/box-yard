@@ -53,16 +53,17 @@ import { claudeCliTooOld, minClaudeCliFor, unrecognizedModelError, windowSetByHa
 import { isUploadTooBig, putFile, uploadSize } from "./upload.js"
 import { capReply, preview } from "./replies.js"
 import { MAX_REPORT_CHARS, REPORTING, isLiveSubtask, parseSpawn, pinsLabel, reportText, spawnProblem, subtaskPins, type SubtaskAsk, type SubtaskLimits, type SubtaskPins, type SubtaskReport, type SubtaskRunsOn, type SubtasksFile } from "./subtasks.js"
-import { AUTO_DONE_FROM, PrTracker, prNumber, restingStatus, type PrChange } from "./prs.js"
+import { AUTO_DONE_FROM, PrTracker, parsePrUrl, prNumber, restingStatus, type FoundPr, type PrChange } from "./prs.js"
 import { PrDetailsSource } from "./prDetails.js"
 import { PrCommentTracker } from "./prComments.js"
 import { GithubRest, IssueCloser, restPrState } from "./mergeFollowUp.js"
 import { prMark, quietAgentWake, taskTrigger, turnTrigger } from "./turnTrigger.js"
-import { isCopiedDefaultRoute, loadRouting, resolveAgentRoute } from "./routing.js"
+import { resolveAgentRoute } from "./routing.js"
 import { layerSource, type DefaultSource, type ProjectDefaults } from "./projectDefaults.js"
 import { NEXT_STEPS_META_KEY, parseNextSteps } from "../shared/nextSteps.js"
 import { isQuietRun, noopBlockers, type RunEvidence } from "../shared/quiet.js"
 import { memoryPressure, type BoxMemory, type MemoryPolicy } from "../shared/memory.js"
+import { DEFAULT_AGENT_BYTES } from "./machineStats.js"
 import { cleanupSummary, dfCommand, diskLine, formatBytes, isOutOfSpace, parseDf, requiredFreeBytes, rootLow, type BoxCleanup, type CleanupStepKey, type DiskSpace } from "../shared/disk.js"
 import { BoxJanitor, DEPS_DIR, cleanOutput, pushedCheck, pushedVerdict } from "./janitor.js"
 import { branchEvidenceScript, branchName, mergedHeadsScript, parseBranchEvidence, parseMergedHeads } from "./branchNames.js"
@@ -84,12 +85,15 @@ import { DOCKER_MAX_TASKS, DOCKER_NEEDS_CLAUDE_KEY, DOCKER_NEEDS_CODEX_KEY, DOCK
 import { isMachineBox, labelPhrase, machineBoxId, machineLabel, machineMatches, machineOfBox, normalizeLabel, pickMachine, type Machine, type MachineCandidate, type MachinePick } from "../shared/machines.js"
 import type { DockerContainerState } from "./providers/docker.js"
 import { SleepWatch, sleepLength } from "./sleep.js"
+import { PreviewWatch, parsePortProbe, portProbeCommand } from "./previewWatch.js"
+import { isLocalBox } from "./providers/auto.js"
 import { CLAUDE_CREDENTIAL_VARS, claudeTelemetryEnv, CODEX_CREDENTIAL_VARS, CURSOR_CREDENTIAL_VARS, GIT_AUTHOR_VARS, GLOBAL_CREDENTIALS, codexTurnLogin, credentialSet, cursorTurnLogin, openCodeTurnLogin, identityHomeEnv, ownGithubToken, splitCredentialSet, turnEnv, withBoxConnectors, type CodexTurnLogin, type CursorTurnLogin, type TurnEnv } from "./turnCredentials.js"
 import { NO_SESSION_CONNECTORS, type SessionConnectors } from "./connectors/sessions.js"
 import type { SessionRef } from "./connectors/connectors.js"
 import { claudeLoginRef, codexLoginRef, limitsOf, recordLimits, type LoginRef } from "./loginLimits.js"
 import { authorEnv, chooseAuthor, fallbackWarning, GithubAuthors, hostGitScript, parseHostGit, readHostGit, recordAuthorSource, type HostGit, type TurnAuthor } from "./gitAuthor.js"
-import { AGENT_CLI_LABEL, DEFAULT_CODEX_EFFORT, canSteer, cliForModel, codexModel, cursorModel, isOpenCodeModel, isCursorOnlyModel, isOpenAiModel, pinProblem, type AgentCli } from "../shared/agentCli.js"
+import { AGENT_CLI_LABEL, DEFAULT_CODEX_EFFORT, canSteer, cliForModel, codexModel, cursorModel, isCodexSolAlias, isOpenCodeModel, isCursorOnlyModel, isOpenAiModel, pinProblem, type AgentCli } from "../shared/agentCli.js"
+import { CodexModels, type probeCodexModels } from "./codexModels.js"
 import { CursorModels } from "./cursor.js"
 import type { Identities, TurnSigning } from "./identity/identities.js"
 import type { AgentLogins, PickedLogin } from "./agentLogins.js"
@@ -185,6 +189,16 @@ const SLEEP_WAKE_GRACE_MS = 15 * 60_000
 const RUNNER_SLEEP_MIN_MS = 20_000
 /** A local task waits with this while every Settings › Tasks running at once on this computer slot is taken. */
 const LOCAL_SLOT_WAIT = "Waiting for a free slot on this computer (Settings › Tasks running at once on this computer)"
+/** A runner's wait_for_subtasks wait id (box-runner.mjs parkSlot), or null when it isn't one. */
+const parkWaitId = (id: unknown): string | null => (typeof id === "string" && /^[A-Za-z0-9_-]{6,64}$/.test(id) ? id : null)
+/** The file in a task's folder that gives a parked turn its slot back (box-runner.mjs slotBack). */
+const slotBackFile = (waitId: string) => `slot-${waitId}.json`
+/** How long a turn just started here counts at LOCAL_AGENT_BYTES in the memory guard: about how long an agent takes to grow. */
+const LOCAL_START_GROWTH_MS = 60_000
+/** What one more agent here takes (claude and what it starts), for the memory guard: machine_stats' default guess. */
+const LOCAL_AGENT_BYTES = DEFAULT_AGENT_BYTES
+/** How soon a local task waiting for memory looks again. */
+const LOCAL_MEMORY_RECHECK_MS = 15_000
 
 /** Why a task waits (the text, without "Waiting" for a box's) and the tasks it names as holding it back (Task.waitFor). */
 interface Wait {
@@ -302,6 +316,8 @@ export interface TaskManagerDeps {
   github?: { fetch?: typeof fetch; token?: (projectId: string) => string | null }
   /** Tests: this computer's global git config as a Docker turn's author reads it (default: the server's own). */
   hostGit?: () => Promise<HostGit | null>
+  /** Tests: discover models without running the local Codex CLI. */
+  codexModelProbe?: typeof probeCodexModels
   /** RunPod GPU pods (Runs on: GPU), when this install has the runner. */
   gpu?: GpuRunner | null
   /** Vast.ai GPU instances (Runs on: GPU, for projects on Vast.ai), when this install has the runner. */
@@ -315,6 +331,18 @@ export interface TaskManagerDeps {
   identities: Identities
   /** Several Claude and Codex logins, spread round robin over new sessions (server/agentLogins.ts). */
   logins?: AgentLogins | null
+  /**
+   * This computer's memory now (MachineStats.memory), for the memory guard on new local turns (Settings › Memory and
+   * load). Left out: local turns aren't held back for memory.
+   */
+  localMemory?: (() => Promise<LocalMemory | null>) | null
+}
+
+/** This computer's memory as the local memory guard reads it. */
+export interface LocalMemory {
+  totalBytes: number
+  /** In use, without what the OS can hand back at once (macOS: Activity Monitor's Memory Used). */
+  usedBytes: number
 }
 
 /** What TaskManager needs of the SSH machines (server/machines/service.ts). */
@@ -434,7 +462,6 @@ export interface NewTask {
   title: string
   prompt: string
   env?: Record<string, string>
-  scheduleId?: string | null
   model?: string | null
   effort?: Effort | null
   routingRule?: string | null
@@ -585,6 +612,16 @@ const usageObject = (u: unknown) => {
   return Object.values(out).some((n) => n > 0) ? out : null
 }
 
+/** A task row's previews (previews_json); none when it doesn't read. */
+const parsePreviews = (json: string | null | undefined): PreviewLink[] => {
+  try {
+    const list = JSON.parse(json || "[]") as unknown
+    return Array.isArray(list) ? (list as PreviewLink[]) : []
+  } catch {
+    return []
+  }
+}
+
 const slugify = (s: string) =>
   s
     .toLowerCase()
@@ -610,7 +647,7 @@ export class TaskManager {
   private readonly settings: SettingsStore
   /** Polls GitHub for the state of every open PR. */
   readonly prs: PrTracker
-  /** The task page's PR sheet: checks, mergeability, review and files, asked from GitHub on demand. */
+  /** The task details' PR section: checks, mergeability, review and files, asked from GitHub on demand. */
   readonly prDetails: PrDetailsSource
   /** New comments on open PRs since each was last opened from Box Yard (server/prComments.ts). */
   readonly prComments: PrCommentTracker
@@ -618,6 +655,8 @@ export class TaskManager {
   readonly issues: IssueCloser
   /** When this computer slept: local-runner turns and starts that sleep broke resume instead of failing (#104). */
   readonly sleep: SleepWatch
+  /** Drops a task's previews once nothing answers on their ports, and brings them back when something does. */
+  readonly previewWatch: PreviewWatch
 
   private timers: NodeJS.Timeout[] = []
   private warmTimer?: NodeJS.Timeout
@@ -656,6 +695,12 @@ export class TaskManager {
   private createStarts: number[] = []
   /** A pass to run when the pace lets the next create start. */
   private paceTimer: NodeJS.Timeout | null = null
+  /** This computer's memory as machine_stats reads it, for the memory guard on new local turns (localMemoryWait). */
+  private localMemory: (() => Promise<LocalMemory | null>) | null
+  /** When each turn started here in the last LOCAL_START_GROWTH_MS: the memory guard counts them at an agent's size. */
+  private localStarts: number[] = []
+  /** A pass to run when a local turn waits for memory (recheckMemorySoon). */
+  private memoryTimer: NodeJS.Timeout | null = null
   /** New boxes the queue wants past the hour's free ones (they wait on allowMoreBoxes), what they'd cost, and when the question was last posted. */
   private fanout = { wanted: 0, upToHourlyUsd: 0, noticedAt: 0 }
   /** Tasks that wait for those boxes: their wait reason says so, with the "allow-boxes" fix. */
@@ -749,6 +794,8 @@ export class TaskManager {
   private lowDiskNoticeAt = new Map<string, number>()
   /** Called after every notice; return true when another owner handled delivery. */
   onNotice: ((content: string, meta: Record<string, unknown> | null, opts: NoticeOptions) => boolean | void) | null = null
+  /** Whether a time hook created this task (HookEngine.createdByTimeHook): only such a run can be a quiet no-op. */
+  isTimedRun: ((taskId: string) => boolean) | null = null
   /** Hands an agent's message_captain to its project's Captain (CaptainManager.fromAgent); null when there are no Captains. */
   onCaptainMessage: ((projectId: string, input: AgentCaptainMessage) => { message: CaptainMessage; heldUntil: number | null }) | null = null
   /** Cody's message from a task's chat to its project's Captain (app.ts: CaptainManager.send, source "cody"). */
@@ -758,6 +805,8 @@ export class TaskManager {
    * `key` says whether the task's turns would have a key for `cli` (turnCredentials, codexCredentials); undefined: the global one.
    */
   runnerProblem: ((runner: Runner, key?: boolean, cli?: AgentCli, gpuCloud?: GpuProvider) => Promise<string | null>) | null = null
+  /** Why `cli` on `runner` (its GPU cloud) isn't allowed because the owner hasn't added it (server/plugins.ts), or null. */
+  pluginProblem: ((cli: AgentCli | null, runner: Runner | null, gpuCloud?: GpuProvider | null) => string | null) | null = null
   /** Agents waiting mid-turn for their Captain's reply, by task. */
   private captainWaits = new Map<string, CaptainWait[]>()
   /** RunPod GPU pods, or null when this install has no GPU runner. */
@@ -781,8 +830,9 @@ export class TaskManager {
   readonly identities: Identities
   /** The Claude and Codex logins turns rotate over (docs/logins.md), or null when this server has none to rotate. */
   readonly logins: AgentLogins | null
-  /** Cursor's server-side discovery list (Settings › Box agents and inherited routing). Explicit task pins bypass it. */
+  /** Cursor's server-side discovery list (Settings › Tasks and sub-tasks and inherited routing). Explicit task pins bypass it. */
   readonly cursorModels: CursorModels
+  readonly codexModels: CodexModels
   /**
    * External MCP connectors (docs/connectors.md): the ones an agent's turn gets, and the box wall's key for a project's
    * box connectors. app.ts wires them in; without them no turn gets a connector.
@@ -807,9 +857,18 @@ export class TaskManager {
     this.machines = deps.machines ?? null
     this.identities = deps.identities
     this.logins = deps.logins ?? null
+    this.localMemory = deps.localMemory ?? null
     this.c = deps.config
     this.cursorModels = new CursorModels({ bin: this.c.cursorBin, dataDir: this.c.dataDir, key: () => this.settings.credentials.get("cursorApiKey") })
+    this.codexModels = new CodexModels({ bin: this.c.codexBin, probe: deps.codexModelProbe ?? (this.c.mock ? async () => [] : undefined) })
     this.store = deps.store
+    // Before a task's first turn, its details say what that turn will run on, resolved as the turn will be.
+    this.store.nextTurnModel = (row) => {
+      const project = this.store.getProject(row.project_id)
+      if (!project) return null
+      const { model, effort } = this.agentSettings(row)
+      return { model, effort }
+    }
     this.provider = deps.provider
     this.environment = new TaskEnvironment(this.store, this.provider)
     this.hub = deps.hub
@@ -819,6 +878,22 @@ export class TaskManager {
     this.uploads = deps.uploads
     this.reader = new EventReader(deps.provider, deps.redis)
     this.sleep = new SleepWatch()
+    this.previewWatch = new PreviewWatch({
+      task: (id) => {
+        const row = this.store.getTaskRow(id)
+        return row ? { boxId: row.box_id, previews: parsePreviews(row.previews_json) } : null
+      },
+      probe: (boxId, ports) => this.probePorts(boxId, ports),
+      awake: (boxId) => this.previewBoxAwake(boxId),
+      relink: async (boxId, link) => ({ ...link, url: await this.provider.publicUrl(boxId, link.port) }),
+      update: (taskId, previews, { down, back }) => {
+        if (!this.store.db.open || !this.store.getTaskRow(taskId)) return
+        this.store.updateTask(taskId, { previews }, { touch: false })
+        for (const p of down) this.addEvent(taskId, `Preview on port ${p.port} is down: nothing answers there, so its link is hidden until something does.`)
+        for (const p of back) this.addEvent(taskId, `Preview on port ${p.port} is back: ${p.url}`)
+        this.emitTask(taskId)
+      },
+    })
     const githubFetch = deps.github?.fetch ?? (this.c.mock ? null : fetch)
     this.githubFetch = githubFetch
     this.githubAuthors = githubFetch ? new GithubAuthors(githubFetch) : null
@@ -830,6 +905,7 @@ export class TaskManager {
       token: this.githubTokenFor,
       fetch: deps.github?.fetch,
       onChange: (change) => this.prChanged(change),
+      onFound: (found) => this.prFound(found),
       autoDone: (row) => this.autoDoneOnMerge(row) && !this.mergeDoneBlocker(row),
       log: (msg) => console.warn(msg),
     })
@@ -1001,10 +1077,12 @@ export class TaskManager {
     this.prs.stop()
     this.prComments.stop()
     this.sleep.stop()
+    this.previewWatch.stop()
     for (const t of this.timers) clearInterval(t)
     if (this.emitBoxesTimer) clearTimeout(this.emitBoxesTimer)
     if (this.directoryTimer) clearTimeout(this.directoryTimer)
     if (this.paceTimer) clearTimeout(this.paceTimer)
+    if (this.memoryTimer) clearTimeout(this.memoryTimer)
     if (this.warmTimer) clearTimeout(this.warmTimer)
     for (const h of this.holds.values()) h.abort()
     this.holds.clear()
@@ -1028,7 +1106,6 @@ export class TaskManager {
 
   /** After a restart: re-attach to running turns and requeue half-started ones. */
   private recover() {
-    this.forgetCopiedRoutes()
     // A resize can't pick up where it left off: say so. Its new box (if it got that far) holds no work yet.
     for (const box of this.store.listBoxes()) {
       const r = this.resizeReport(box.id)
@@ -1060,6 +1137,19 @@ export class TaskManager {
     for (const row of this.store.listTaskRows({ status: ["working"] })) {
       if (!row.box_id || !row.current_turn_id) {
         this.store.updateTask(row.id, { status: "queued", currentTurnId: null })
+        continue
+      }
+      this.lastEventAt.set(row.id, Date.now())
+      running.push(row)
+    }
+    // Closed while it ran, and Box Yard stopped before that turn's end came in: the stop it asked for was in memory
+    // only. Asked again, so the turn ends as stopped and the task stays done (never picked back up to carry on).
+    for (const row of this.store.listTaskRows({ status: ["done"] })) {
+      if (!row.current_turn_id) continue
+      this.stopRequested.add(row.id)
+      if (!row.box_id) {
+        this.store.finishTaskTurn(row.current_turn_id, { status: "stopped" })
+        this.store.updateTask(row.id, { currentTurnId: null }, { quiet: true })
         continue
       }
       this.lastEventAt.set(row.id, Date.now())
@@ -1101,6 +1191,11 @@ export class TaskManager {
     // Settled here, not by the hold stream (which would end at once and call it a crash).
     if (probe && !probe.alive) return this.turnGone(fresh, "Box Yard restarted and the agent's process had stopped meanwhile (this computer or its box may have restarted)")
     this.holdOpen(row.id, boxId)
+    // Closed while it ran (see start): its agent is stopped now, and its turn's end settles it as stopped.
+    if (fresh.status === "done") {
+      if (probe?.alive) await this.killTurn(fresh, turnId).catch(() => null)
+      return
+    }
     if (probe?.alive) this.addEvent(row.id, "Box Yard restarted and picked this turn back up; the agent kept working.", { kind: "reattached" })
   }
 
@@ -1169,12 +1264,19 @@ export class TaskManager {
     taskEnv: Record<string, string> = {},
     agent?: { agentCli?: AgentCli | null; model?: string | null; machineLabel?: string | null; gpu?: GpuPick | null },
   ): Promise<void> {
-    if (!runner || !this.runnerProblem) return
-    // A GPU no cloud by that name has is a typo, not a wait.
-    if (runner === "gpu" && agent?.gpu) this.gpuPickOf(agent.gpu)
     const project = projectId ? this.store.getProject(projectId) : null
     // The CLI the task runs on decides which key counts: a Codex task needs a Codex login, a Cursor one a Cursor key.
     const cli = project ? this.agentCliFor(agent ?? {}, project) : (agent?.agentCli ?? this.settings.get().agentCli)
+    // A harness or runner the owner hasn't added (Settings › Plugins) is refused wherever the task would run.
+    if (this.pluginProblem) {
+      const where = runner ?? project?.runner ?? null
+      const cloud = where !== "gpu" ? undefined : (agent?.gpu?.provider ?? (project ? this.gpuCloudOf(project.id) : undefined))
+      const problem = this.pluginProblem(cli, where, cloud)
+      if (problem) throw new BadRequestError(`Can't run it: ${problem}.`)
+    }
+    if (!runner || !this.runnerProblem) return
+    // A GPU no cloud by that name has is a typo, not a wait.
+    if (runner === "gpu" && agent?.gpu) this.gpuPickOf(agent.gpu)
     const key = !project
       ? undefined
       : cli === "codex"
@@ -1273,7 +1375,7 @@ export class TaskManager {
           ...input,
           agentCli: this.agentCliFor(input, projects[i]!),
           batchId,
-          startedBy: input.scheduleId ? "schedule" : (input.source ?? "cody"),
+          startedBy: input.source ?? "cody",
           model: route.model,
           effort: route.effort,
           routingRule: route.routingRule,
@@ -1302,10 +1404,10 @@ export class TaskManager {
 
   /**
    * The CLI a new task runs on: the one asked for, else the one its model names (a gpt-* model is Codex's), else its
-   * project's Agent, else Settings › Box agents › Agent. Explicit continuation can change it later.
+   * project's Agent, else Settings › Tasks and sub-tasks › Agent. Explicit continuation can change it later.
    */
   private agentCliFor(input: Pick<NewTask, "agentCli" | "model">, project: Project): AgentCli {
-    return input.agentCli ?? cliForModel(input.model) ?? project.agentCli ?? this.settings.get().agentCli
+    return input.agentCli ?? cliForModel(input.model, (id) => this.codexModels.peek().models.some((m) => m.id === id)) ?? project.agentCli ?? this.settings.get().agentCli
   }
 
   sendInput(
@@ -1608,9 +1710,24 @@ export class TaskManager {
     if (route.routingRule !== undefined) patch.routingRule = route.routingRule
     if (route.routingReason !== undefined) patch.routingReason = route.routingReason
     this.store.updateTask(row.id, patch)
-    this.addEvent(row.id, `Routing updated for subsequent turns: ${this.routeLabel({ model: route.model ?? row.model, effort: route.effort ?? row.effort, routingRule: route.routingRule ?? row.routing_rule, routingReason: route.routingReason ?? row.routing_reason })}.`)
+    // From the saved row, so a cleared pin (null) reads as cleared.
+    const now = this.requireRow(row.id)
+    this.addEvent(row.id, `Routing updated for subsequent turns: ${this.routeLabel({ model: now.model, effort: now.effort, routingRule: now.routing_rule, routingReason: now.routing_reason })}.`)
     this.emitTask(row.id)
     return this.store.getTask(row.id)!
+  }
+
+  /**
+   * Cody's pick in the task's chat (its readout by the composer): the model and effort its next turns run on, on the
+   * harness it has. null clears a pin, so the project's or Settings' choice and routing apply again. Another harness
+   * goes through continueTask.
+   */
+  setTaskPins(taskId: string, pins: { model?: string | null; effort?: Effort | null }): Task {
+    const row = this.requireRow(taskId)
+    const cli = taskAgentCli(row)
+    const problem = pinProblem(cli, pins.model === undefined ? row.model : pins.model, pins.effort === undefined ? row.effort : pins.effort, (id) => this.cursorModels.has(id))
+    if (problem) throw new BadRequestError(problem)
+    return this.setTaskModel(taskId, { model: pins.model, effort: pins.effort })
   }
 
   private checkOpenCodeRoute(row: TaskRow, route?: Parameters<TaskManager["sendInput"]>[4]) {
@@ -1824,9 +1941,10 @@ export class TaskManager {
    * Its sub-tasks close with it, at any depth (closeSubtasks): Mark done in the app, POST /api/tasks/:id/close and
    * Cody's "close task_…" in a chat all come here. One already done stays as it was: closing it again changes nothing
    * but the open sub-tasks under it, so a second close (or one racing a merge that moved it to done) is harmless.
-   * `by`: closed with its parent (`parent`); `root`, the task Mark done was on, when that parent was done already.
+   * `by`: closed with its parent (`parent`); `root`, the task Mark done was on, when that parent was done already;
+   * `merged`, the parent moved to done because its PR merged (mergedDone): then sub-tasks still running are spared.
    */
-  async closeTask(taskId: string, by?: { parent: TaskRow; root?: TaskRow }): Promise<Task> {
+  async closeTask(taskId: string, by?: { parent: TaskRow; root?: TaskRow; merged?: boolean }): Promise<Task> {
     const row = this.requireRow(taskId)
     if (row.status !== "done") {
       // stopTask settles a queued or starting task before its first await; only a working turn's kill is left running.
@@ -1838,13 +1956,16 @@ export class TaskManager {
       const doneFrom = { status: row.status, question: row.question, ...(questions && { questions }), parent: by?.parent.id ?? null }
       this.store.updateTask(row.id, { status: "done", question: null, doneFrom }, { quiet: true })
       this.addEvent(row.id, isLocalRunnerBox(row.box_id) ? "Closed. Its folder stays on this computer until the task is deleted or this computer's cleanup archives it (Settings › Boxes & limits › This computer and SSH machines)." : "Closed. Its workspace was archived and its box slot freed.")
-      if (by) this.addEvent(row.id, by.root ? `Closed with ${by.root.title}, a task above it (its parent task, ${by.parent.title}, was done already).` : `Closed with its parent task, ${by.parent.title}.`, { kind: "subtasks" })
+      const why = by?.merged ? `, whose PR merged` : ""
+      if (by) this.addEvent(row.id, by.root ? `Closed with ${by.root.title}${why}, a task above it (its parent task, ${by.parent.title}, was done already).` : `Closed with its parent task, ${by.parent.title}${why}.`, { kind: "subtasks" })
       this.emitTask(row.id)
       void this.evictWhenSettled(row.id)
       this.publishDirectory()
     }
     // Its sub-tasks close with it: nobody is left to read their reports.
-    await this.closeSubtasks(row, by?.root ?? row, new Set([row.id]))
+    await this.closeSubtasks(row, by?.root ?? row, new Set([row.id]), false, Boolean(by?.merged))
+    // A sub-task closed on its own: its parent, merged and waiting on this one's PR, may move to done now.
+    if (!by) this.doneParentAfterSubtask(row)
     return this.store.getTask(row.id)!
   }
 
@@ -1853,16 +1974,21 @@ export class TaskManager {
    * one that finished (or was deleted) while the ones before it closed is taken as it is now. An open one closes as
    * its parent did (closeTask: its running turn stopped, its queue dropped, archived) and closes its own in turn; a
    * done one is left as it was, but the open ones under it (reopened on their own) still close.
+   * `merged`: for a parent that moved to done because its PR merged (mergedDone). A sub-task still running (working,
+   * starting, waiting, queued, or with a turn or messages pending, a failed one's too) is never stopped then: it and its own tree stay
+   * open, and the sidebar keeps its done parent as their dim container.
    */
-  private async closeSubtasks(row: TaskRow, root: TaskRow, seen: Set<string>, wasDone = false) {
+  private async closeSubtasks(row: TaskRow, root: TaskRow, seen: Set<string>, wasDone = false, merged = false) {
     await this.cascadeSubtasks(row, async (kid) => {
-      if (seen.has(kid.id)) return
+      if (seen.has(kid.id) || (merged && this.stopped)) return
       seen.add(kid.id)
       const now = this.store.getTaskRow(kid.id)
       if (!now) return
-      if (now.status === "done") return this.closeSubtasks(now, root, seen, true)
+      if (now.status === "done") return this.closeSubtasks(now, root, seen, true, merged)
+      // A merge closes only what it finished: not a sub-task still running, nor one whose own PR isn't merged yet.
+      if (merged && (now.current_turn_id || this.liveSubtask(now) || this.store.hasInputs(now.id) || this.ownOpenPr(now, row))) return
       // It closes with its own parent (Reopen on that one brings it back), naming `root` when that parent was done already.
-      return this.closeTask(now.id, { parent: row, ...(wasDone ? { root } : {}) })
+      return this.closeTask(now.id, { parent: row, ...(wasDone ? { root } : {}), ...(merged ? { merged } : {}) })
     })
   }
 
@@ -1958,12 +2084,56 @@ export class TaskManager {
 
   /**
    * Why a merged PR doesn't move this resting task to done now, or null when it does: Cody (or an agent) queued it a
-   * message, or it opened another PR that may still be open ("other_prs": doneIfOtherPrsSettled asks GitHub).
+   * message, a sub-task under it has its own PR not merged yet ("subtask_prs": it moves when the last of those merges
+   * or closes, doneParentAfterSubtask), or it opened another PR that may still be open ("other_prs":
+   * doneIfOtherPrsSettled asks GitHub).
    */
-  private mergeDoneBlocker(row: TaskRow): "queued" | "other_prs" | null {
+  private mergeDoneBlocker(row: TaskRow): "queued" | "subtask_prs" | "other_prs" | null {
     if (this.store.hasInputs(row.id)) return "queued"
+    if (this.openSubtaskPrs(row).length) return "subtask_prs"
     if (this.store.taskPrUrls(row.id).some((u) => u !== row.pr_url)) return "other_prs"
     return null
+  }
+
+  /** A sub-task's own PR, other than its parent's, that isn't merged or closed yet: its merge isn't the parent's. */
+  private ownOpenPr(kid: TaskRow, parent: TaskRow): boolean {
+    return Boolean(kid.pr_url) && kid.pr_url !== parent.pr_url && !isFinalPrState(kid.pr_state)
+  }
+
+  /** The open sub-tasks under `row`, at any depth, with a PR of their own not merged yet (ownOpenPr). */
+  private openSubtaskPrs(row: TaskRow, depth = 0): TaskRow[] {
+    if (depth > 12) return []
+    return this.store.subtaskRows(row.id).flatMap((kid) => (kid.status === "done" ? [] : [...(this.ownOpenPr(kid, row) ? [kid] : []), ...this.openSubtaskPrs(kid, depth + 1)]))
+  }
+
+  /** The event on a task whose PR merged but whose sub-tasks' PRs hold it open. */
+  private noteSubtaskPrs(row: TaskRow) {
+    const kids = this.openSubtaskPrs(row)
+    if (!kids.length) return
+    const list = kids.slice(0, 5).map((k) => `${k.title} (PR #${prNumber(k.pr_url) ?? "?"})`).join(", ")
+    this.addEvent(
+      row.id,
+      `Not moved to done, though PR #${prNumber(row.pr_url) ?? "?"} merged: ${kids.length === 1 ? "a sub-task has its own PR" : `${kids.length} sub-tasks have their own PRs`} not merged yet: ${list}${kids.length > 5 ? ", …" : ""}. It moves to done once ${kids.length === 1 ? "that one merges or closes" : "they have merged or closed"}.`,
+      { kind: "auto_done_skipped" },
+    )
+    this.emitTask(row.id)
+  }
+
+  /**
+   * A sub-task settled (marked done, its PR merged or closed, deleted): a parent above it whose own PR merged, held
+   * open by that sub-task's PR (mergeDoneBlocker's "subtask_prs"), moves to done now, as Done when its PR merges says.
+   */
+  private doneParentAfterSubtask(kid: Pick<TaskRow, "parent_task_id">, depth = 0): void {
+    const parent = kid.parent_task_id ? this.store.getTaskRow(kid.parent_task_id) : null
+    if (!parent || depth > 12 || this.stopped) return
+    if (parent.status === "done") return this.doneParentAfterSubtask(parent, depth + 1)
+    if (parent.pr_state !== "merged" || restingStatus(parent, "merged", true) !== "done" || !this.autoDoneOnMerge(parent)) return
+    const blocker = this.mergeDoneBlocker(parent)
+    if (blocker === "other_prs") return void this.doneIfOtherPrsSettled(parent.id, true)
+    if (blocker) return
+    this.store.updateTask(parent.id, { status: "done" }, { quiet: true })
+    this.mergedDone(parent.id)
+    this.publishDirectory()
   }
 
   /** A task moved to done because its PR merged: say so, and archive its workspace and free its box slot, as close_task does. */
@@ -1974,6 +2144,11 @@ export class TaskManager {
     this.addEvent(row.id, `Moved to done: its pull request #${prNumber(row.pr_url) ?? "?"} is merged (${this.autoDoneSource(row)} › Done when its PR merges).${where}`, { kind: "auto_done" })
     this.emitTask(row.id)
     void this.evictWhenSettled(row.id)
+    // Its resting sub-tasks close with it, as Mark done's do (closeSubtasks); running ones, and ones with a PR of their
+    // own not merged yet, are left open. Then its own parent may be waiting on it (doneParentAfterSubtask).
+    void this.closeSubtasks(row, row, new Set([row.id]), false, true)
+      .catch((err) => console.warn(`[box-yard] closing the sub-tasks of ${row.id} after its PR merged: ${errorMessage(err)}`))
+      .finally(() => this.doneParentAfterSubtask(row))
   }
 
   /**
@@ -2003,7 +2178,9 @@ export class TaskManager {
     const row = this.store.getTaskRow(taskId)
     // Anything moved meanwhile (a message, a new turn, another PR, the setting): leave it.
     if (!row || row.pr_url !== first.pr_url || row.pr_state !== "merged" || restingStatus(row, "merged", true) !== "done" || !this.autoDoneOnMerge(row)) return
-    if (this.store.hasInputs(row.id)) return
+    const blocker = this.mergeDoneBlocker(row)
+    if (blocker === "queued") return
+    if (blocker === "subtask_prs") return announce ? this.noteSubtaskPrs(row) : undefined
     const n = prNumber(row.pr_url) ?? "?"
     if (open.length || unknown) {
       if (announce)
@@ -2045,7 +2222,7 @@ export class TaskManager {
   compactTask(taskId: string): Task {
     const row = this.requireRow(taskId)
     if (!row.session_started) throw new BadRequestError("This agent hasn't started its session yet, so there is nothing to compact.")
-    if (taskAgentCli(row) === "codex") throw new BadRequestError("This agent runs on Codex, which compacts its own context as it goes (Settings › Box agents › Auto-compact sets when).")
+    if (taskAgentCli(row) === "codex") throw new BadRequestError("This agent runs on Codex, which compacts its own context as it goes (Settings › Tasks and sub-tasks › Auto-compact sets when).")
     if (taskAgentCli(row) === "opencode") throw new BadRequestError("OpenCode manages its own compaction; Box Yard cannot request a headless compact turn.")
     if (taskAgentCli(row) === "cursor") throw new BadRequestError("This agent runs on Cursor, which summarizes its own context as it fills up: cursor-agent has no compact command to run.")
     if (row.compacting || row.compact_pending) return this.store.getTask(row.id)!
@@ -2117,10 +2294,10 @@ export class TaskManager {
     )
   }
 
-  async deleteTask(taskId: string) {
+  async deleteTask(taskId: string, withParent = false) {
     const row = this.requireRow(taskId)
     // Its sub-tasks first (and theirs): a sub-task never outlives the tree it reports into.
-    await this.cascadeSubtasks(row, (kid) => this.deleteTask(kid.id))
+    await this.cascadeSubtasks(row, (kid) => this.deleteTask(kid.id, true))
     if (row.current_turn_id && row.box_id) await this.killTurn(row).catch(() => {})
     this.holds.get(row.id)?.abort()
     await this.deleteRemoteWip(row).catch((err) => console.warn(`[box-yard] removing ${wipRef(row.id)} failed: ${errorMessage(err)}`))
@@ -2134,8 +2311,11 @@ export class TaskManager {
     this.store.setKv(`branch_naming:${row.id}`, null)
     this.store.setKv(harnessHandoffKey(row.id), null)
     this.logins?.release(row.id)
+    this.previewWatch.forget(row.id)
     this.store.deleteTask(row.id)
     this.hub.broadcast({ type: "task.deleted", taskId: row.id })
+    // A sub-task deleted on its own: its merged parent may have been waiting on this one's PR (doneParentAfterSubtask).
+    if (!withParent) this.doneParentAfterSubtask(row)
     this.publishDirectory()
     this.schedule()
   }
@@ -2339,6 +2519,8 @@ export class TaskManager {
       agentsRunning: this.runningTotal(),
       localAgents: this.slotsFor(LOCAL_BOX_ID),
       localAgentsRunning: this.runningOn(LOCAL_BOX_ID),
+      // Turns here that wait for their sub-tasks: they hold no slot meanwhile (parkForSubtasks), but their agents stay up.
+      localAgentsWaitingOnSubtasks: this.store.parkedTurns(LOCAL_BOX_ID),
       boxesCreating: this.boxCreation(),
     }
   }
@@ -3668,11 +3850,23 @@ export class TaskManager {
       .listTaskRows()
       .filter((r) => this.wantsTurn(r))
       .sort((a, b) => queueOrder(queueEntry(a), queueEntry(b)))
+    // Turns on this computer that gave up their slot while they waited for their sub-tasks (parkForSubtasks) and want
+    // it back now: in the same queue, placed by when their turn started, since it came in before the sub-tasks it
+    // waited for.
+    const back = this.store.slotBackWanted()
+    const slotBack = new Set(back.map((r) => r.id))
+    const entry = (r: TaskRow): QueueEntry =>
+      slotBack.has(r.id) ? { priority: parsePriority(r.priority), queuedAt: this.store.turnStartedAt(r.current_turn_id!) ?? r.parked_at ?? r.last_active_at } : queueEntry(r)
+    const queue = [...waiting, ...back].sort((a, b) => queueOrder(entry(a), entry(b)))
 
     this.wantsBox.clear()
     const live = new Set(this.store.listTaskRows().map((r) => r.current_turn_id).filter(Boolean))
     for (const id of this.claimedSlots.keys()) if (!live.has(id)) this.claimedSlots.delete(id)
-    for (const listed of waiting) {
+    for (const listed of queue) {
+      if (slotBack.has(listed.id)) {
+        this.giveSlotBack(listed)
+        continue
+      }
       // Over the total agent cap: wait without growing the pool. Running work is never stopped. Tasks that run on
       // this computer (their own runs_on, else their project's) only count against Settings › Local agents (place).
       const cap = this.limits().maxAgents
@@ -3711,8 +3905,10 @@ export class TaskManager {
       const turnId = randomUUID()
       // Check and take the slot in one transaction: placement awaited, and nothing else may have taken the last
       // slot meanwhile (another start, another server on this database). Lost it: wait for the next pass.
-      // A sub-task with runs_on "same" runs in its parent's slot, so a parent waiting on it can't hold up its start.
-      const shared = this.parentBox(row) === boxId
+      // A sub-task with runs_on "same" runs in its parent's slot on a box, so a parent waiting on it can't hold up its
+      // start. Not on this computer: one cap (Settings › Local agents) covers every turn here, at any depth, and a
+      // parent waiting on its sub-tasks gives up its slot to them instead (parkForSubtasks).
+      const shared = !isLocalRunnerBox(boxId) && this.parentBox(row) === boxId
       const slots = shared ? Infinity : this.slotsFor(boxId)
       const claimed = this.store.claimTurnSlot(row.id, boxId, slots, {
         status: "starting",
@@ -3742,6 +3938,7 @@ export class TaskManager {
         continue
       }
       if (!shared) this.claimedSlots.set(turnId, slots)
+      if (isLocalRunnerBox(boxId)) this.localStarts.push(Date.now())
       // A workspace about to be made here takes disk the next placement mustn't count on.
       if (row.box_id !== boxId) this.reserve(boxId, row.id, this.cloneBytes(row) ?? 0)
       this.store.touchBox(boxId)
@@ -3977,10 +4174,11 @@ export class TaskManager {
       return null
     }
     // A sub-task with runs_on "same" goes where its parent is, in its parent's slot (schedulePass), while it's there.
+    // On this computer it takes a Local agents slot of its own, like any turn here (localSlot).
     const withParent = this.parentBox(row)
-    if (withParent) {
-      if (row.box_id === withParent) return withParent
-      if (!row.box_id) return this.assign(row.id, withParent)
+    if (withParent && (row.box_id === withParent || !row.box_id)) {
+      if (isLocalRunnerBox(withParent)) return this.localSlot(row)
+      return row.box_id === withParent ? withParent : this.assign(row.id, withParent)
     }
     // The task's runs_on, else its project's "Runs on": it moves to (or off) this computer, its GPU pod or its Docker
     // container when nothing would be lost.
@@ -4366,7 +4564,7 @@ export class TaskManager {
           this.noteOnce(row.id, `${row.id}:${box.id}:local`, `${row.runs_on ? "It was asked to run on this computer" : "Its project runs on this computer now"}, but its workspace stays on box ${box.id}: it can't move safely (${block}).`)
           return "stay"
         }
-        if (!this.localRoom(row)) return null
+        if (!(await this.localRoom(row))) return null
         this.store.updateTask(row.id, { boxId: null, portBase: null, previews: [] })
         void this.removeTaskDir(box.id, row.id).catch(() => {})
         this.addEvent(row.id, `Moved from box ${box.id} to this computer: ${row.runs_on ? "it was asked to run here" : "its project runs its agents here now"}.`)
@@ -4403,17 +4601,60 @@ export class TaskManager {
     return this.assign(row.id, other)
   }
 
-  /** This computer for a local task's next turn, or null (with the reason) while its Local agents slots are taken. */
-  private localSlot(row: TaskRow): string | null {
-    if (!this.localRoom(row)) return null
+  /**
+   * This computer for a local task's next turn, or null (with the reason) while its Local agents slots are taken or
+   * its memory is short (`localRoom`).
+   */
+  private async localSlot(row: TaskRow): Promise<string | null> {
+    if (!(await this.localRoom(row))) return null
     return isLocalRunnerBox(row.box_id) ? LOCAL_BOX_ID : this.assign(row.id, LOCAL_BOX_ID)
   }
 
-  /** A free Local agents slot that the projects' limits let this task take (`localWait`); else false, with the reason. */
-  private localRoom(row: TaskRow): boolean {
-    const wait = this.localWait(row)
+  /**
+   * A free Local agents slot that the projects' limits let this task take (`localWait`), on a computer with the
+   * memory for another agent (`localMemoryWait`); else false, with the reason.
+   */
+  private async localRoom(row: TaskRow): Promise<boolean> {
+    const wait = this.localWait(row) ?? (await this.localMemoryWait(row))
+    if (this.stopped) return false
     if (wait) this.setWaitReason(row.id, wait.text, null, wait.by)
     return !wait
+  }
+
+  /**
+   * Settings › Memory and load on this computer: why a new turn here waits for memory, or null. It reads the
+   * computer's memory as machine_stats does (macOS: Activity Monitor's Memory Used), with every turn started here in
+   * the last LOCAL_START_GROWTH_MS counted at an agent's usual size, since a just-started agent hasn't grown yet.
+   * Only while another turn here holds a slot: memory no turn holds won't free up by waiting, and so one turn always
+   * goes on (a turn parked for its sub-tasks doesn't count, so they can't wait on each other). Load isn't checked here:
+   * Cody's own apps make it, and the slots already bound what Box Yard adds.
+   */
+  private async localMemoryWait(row: TaskRow): Promise<Wait | null> {
+    const s = this.settings.get()
+    const policy: MemoryPolicy = { maxUsedPercent: s.memoryMaxUsedPercent, minFreeMb: s.memoryMinFreeMb, maxLoadPerCpu: 0 }
+    if (!this.localMemory || (!policy.maxUsedPercent && !policy.minFreeMb)) return null
+    if (!this.store.slotsInUse(LOCAL_BOX_ID, row.id)) return null
+    const mem = await this.localMemory().catch(() => null)
+    if (!mem || mem.totalBytes <= 0) return null
+    const now = Date.now()
+    this.localStarts = this.localStarts.filter((at) => now - at < LOCAL_START_GROWTH_MS)
+    const starting = this.localStarts.length
+    const usedBytes = Math.min(mem.totalBytes, mem.usedBytes + starting * LOCAL_AGENT_BYTES)
+    const why = memoryPressure({ totalBytes: mem.totalBytes, usedBytes, load1: 0, cpus: 1 }, policy)
+    if (!why) return null
+    this.recheckMemorySoon()
+    const counting = starting ? `, counting ${starting === 1 ? "a task that just started" : `${starting} tasks that just started`} at about ${formatBytes(LOCAL_AGENT_BYTES)} each` : ""
+    return { text: `Waiting for memory on this computer: ${why}${counting} (Settings › Memory and load)`, by: [] }
+  }
+
+  /** A task waits for memory here: look again in a moment, since memory can free up without any turn ending. */
+  private recheckMemorySoon() {
+    if (this.memoryTimer || this.stopped) return
+    this.memoryTimer = setTimeout(() => {
+      this.memoryTimer = null
+      this.schedule()
+    }, LOCAL_MEMORY_RECHECK_MS)
+    this.memoryTimer.unref()
   }
 
   /**
@@ -4521,7 +4762,7 @@ export class TaskManager {
     }
     let to: string | null
     if (runner === "local") {
-      if (!this.localRoom(row)) return null
+      if (!(await this.localRoom(row))) return null
       to = LOCAL_BOX_ID
     } else if (runner === "gpu") {
       to = await this.gpuTarget(row)
@@ -6217,10 +6458,14 @@ export class TaskManager {
       const author = await perfSpan(taskId, "launch.author", () => this.turnAuthor(row, project, boxId, dir))
       // The login it runs on, round robin over Settings › Credentials' and the added ones (docs/logins.md).
       const login = this.pickTurnLogin(row, project.id, boxId, !firstTurn && !recapped && !handoff)
-      // The connectors its scope reaches here (docs/connectors.md › Sessions), OAuth tokens refreshed to last 45 minutes.
+      // The connectors its scope reaches here (docs/connectors.md › Sessions), with their secrets.
       const connectors = await perfSpan(taskId, "launch.connectors", () => this.turnConnectors(row, project.id, boxId))
       const taskJson = this.taskJson(row, project, boxId, signing, author, login, connectors)
-      const { route, ...agent } = this.agentSettings(row, project)
+      if (taskJson.agent === "codex") await this.codexModels.get()
+      const { route, ...agent } = this.agentSettings(row)
+      if (taskJson.agent === "codex" && !agent.model && isCodexSolAlias(route.model)) {
+        throw new BadRequestError("The Codex catalog has no versioned Sol model. Choose an exact model or use the Codex settings default.")
+      }
       // A window the project sets by hand is the owner's answer to a CLI that doesn't know the model: that turn starts as it is.
       if (taskJson.agent === "claude" && !windowSetByHand(taskJson.env)) await perfSpan(taskId, "launch.cli", () => this.ensureClaudeCli(boxId, agent.model, taskId))
       if (taskJson.agent === "cursor") await this.ensureCursor(boxId)
@@ -6252,6 +6497,8 @@ export class TaskManager {
           notes: notes.map((n) => ({ author: n.author, content: n.content })),
           recap: recapPrompt(this.store.getTask(taskId)!, this.store.listTaskMessages(taskId, 60), { handoff: handoff ?? undefined }),
           ...(this.depCache(project) ? { deps: { npm: true, dir: `${this.provider.root(boxId)}/${DEPS_DIR}`, maxMb: this.settings.get().depCacheMaxMb } } : {}),
+          // On this computer, wait_for_subtasks gives the turn's slot to its sub-tasks while it waits (parkForSubtasks).
+          ...(isLocalRunnerBox(boxId) ? { parkOnWait: true } : {}),
         }),
       )
 
@@ -6377,13 +6624,14 @@ export class TaskManager {
         this.schedule()
         return
       }
-      const stopped = err instanceof StoppedBeforeStart
-      const cancelled = stopped && err.cancelled
+      const current = this.store.getTaskRow(taskId)
+      // Closed as it started (closeTask marks it done first): a stop, never a retry or a failure, so it stays done.
+      const stopped = err instanceof StoppedBeforeStart || current?.status === "done"
+      const cancelled = err instanceof StoppedBeforeStart && err.cancelled
       if (cancelled) this.cancelledAll.delete(taskId)
       this.stopRequested.delete(taskId)
       let message = errorMessage(err)
       if (!stopped) console.error(`[box-yard] launch ${taskId} on ${boxId} failed: ${message}`)
-      const current = this.store.getTaskRow(taskId)
       if (!current) return
       // A compaction that couldn't start isn't worth failing the task over.
       const wasCompact = Boolean(current.compact_pending || current.compacting)
@@ -6501,7 +6749,7 @@ export class TaskManager {
     let effort: Effort | null = null
     let effortFrom: DefaultSource = "Settings"
     try {
-      const turn = this.agentSettings({ agent_cli: agent, model: null, effort: null, routing_rule: null, routing_reason: null, context_window: null }, project)
+      const turn = this.agentSettings({ agent_cli: agent, model: null, effort: null, routing_rule: null, routing_reason: null, context_window: null })
       model = turn.model
       // A model the harness can't run gives way to its Settings model (agentSettings), so it no longer comes from the route.
       modelFrom = turn.model === turn.route.model ? layerSource(turn.route.modelFrom) : "Settings"
@@ -6523,8 +6771,8 @@ export class TaskManager {
     }
   }
 
-  /** Model, effort, route and auto-compact window for a turn, from the task, routing YAML and saved settings (read fresh each turn; precedence in resolveAgentRoute). */
-  private agentSettings(row: Pick<TaskRow, "agent_cli" | "model" | "effort" | "routing_rule" | "routing_reason" | "context_window">, project: NonNullable<ReturnType<Store["getProject"]>>) {
+  /** Model, effort, route and auto-compact window for a turn, from the task and saved settings (read fresh each turn; precedence in resolveAgentRoute). */
+  private agentSettings(row: Pick<TaskRow, "agent_cli" | "model" | "effort" | "routing_rule" | "routing_reason" | "context_window">) {
     const { settings: s, sources } = this.settings.info()
     const cli = taskAgentCli(row)
     const codex = cli === "codex"
@@ -6532,8 +6780,6 @@ export class TaskManager {
     const opencode = cli === "opencode"
     const route = resolveAgentRoute({
       task: { model: row.model, effort: row.effort, routingRule: row.routing_rule, routingReason: row.routing_reason },
-      config: loadRouting(this.c.dataDir, s).config,
-      project,
       settings: opencode ? { agentModel: s.agentOpencodeModel, agentEffort: "orchestrator" } : codex ? { agentModel: s.agentCodexModel, agentEffort: s.agentCodexEffort } : cursor ? { agentModel: s.agentCursorModel, agentEffort: s.agentEffort } : s,
       sources: opencode ? { agentModel: sources.agentOpencodeModel, agentEffort: "default" } : codex ? { agentModel: sources.agentCodexModel, agentEffort: sources.agentCodexEffort } : cursor ? { agentModel: sources.agentCursorModel, agentEffort: sources.agentEffort } : sources,
       builtinEffort: codex ? DEFAULT_CODEX_EFFORT : DEFAULT_EFFORT,
@@ -6553,8 +6799,9 @@ export class TaskManager {
     // Codex runs OpenAI models: a Claude model from Settings, routing or the built-in default gives way to the Codex model.
     // And the reverse: an OpenAI model on a Claude Code task gives way to Settings' (or the built-in) Claude model.
     // A Cursor-only model (composer-…, auto) is Cursor's: on Claude Code it gives way the same way.
-    const foreign = (m: string | null | undefined) => isOpenAiModel(m) || isCursorOnlyModel(m) || isOpenCodeModel(m)
-    const model = codex ? codexModel(route.model, s.agentCodexModel) : foreign(route.model) ? (foreign(s.agentModel) ? DEFAULT_MODEL : s.agentModel) : route.model
+    const models = this.codexModels.peek().models
+    const foreign = (m: string | null | undefined) => isOpenAiModel(m) || isCursorOnlyModel(m) || isOpenCodeModel(m) || models.some((entry) => entry.id === m)
+    const model = codex ? codexModel(route.model, s.agentCodexModel, models) : foreign(route.model) ? (foreign(s.agentModel) ? DEFAULT_MODEL : s.agentModel) : route.model
     return { model, effort: route.effort, autocompact: autocompactFlag(s.agentAutoCompact, row.context_window), route }
   }
 
@@ -6758,7 +7005,7 @@ export class TaskManager {
     if (!this.connectors || taskAgentCli(row) !== "claude") return NO_SESSION_CONNECTORS
     try {
       const connectors = await this.connectors.session({ kind: "agent", projectId, runner: boxRunner(boxId) })
-      // Settings › Connectors shows why too; the task says it once, so a missing tool isn't a mystery.
+      // Settings › MCP servers shows why too; the task says it once, so a missing tool isn't a mystery.
       for (const s of connectors.skipped) this.noteOnce(row.id, `${row.id}:connector:${s.name}:${s.why}`, `Connector ${s.name} is left out of its turns: ${s.why}.`)
       return connectors
     } catch (err) {
@@ -6813,7 +7060,7 @@ export class TaskManager {
     }
     const [opencodeBin, ...opencodeArgs] = (local || this.c.mock ? this.c.opencodeBin : (provider.opencodeBin ?? "opencode")).split(" ")
     const [cursorBin, ...cursorArgs] = (local || this.c.mock ? this.c.cursorBin : (provider.cursorBin ?? "cursor-agent")).split(" ")
-    // Settings › Box agents: a Claude turn without the CLI's usage telemetry exits as soon as it has answered. A project's own env wins.
+    // Settings › Tasks and sub-tasks: a Claude turn without the CLI's usage telemetry exits as soon as it has answered. A project's own env wins.
     if (agent === "claude") for (const [k, v] of Object.entries(claudeTelemetryEnv(this.settings.get().claudeTelemetry))) if (!(k in env)) env[k] = v
     return {
       taskId: row.id,
@@ -7443,6 +7690,13 @@ export class TaskManager {
         recordLimits(this.store, this.hub, this.turnLogin(row, harness), limitsOf(ev), typeof ev.at === "number" && ev.at > 0 ? ev.at : Date.now())
         return
       }
+      case "model": {
+        // The CLI named the model the turn runs on (box-runner.mjs): an alias's real model, or the harness's default.
+        const model = typeof ev.model === "string" ? ev.model.trim().slice(0, 200) : ""
+        const turnId = typeof ev.turnId === "string" ? ev.turnId : row.current_turn_id
+        if (!model || !turnId || !this.store.setTurnRanModel(taskId, turnId, model)) return
+        return this.emitTask(taskId)
+      }
       case "usage": {
         if (row.compacting || typeof ev.tokens !== "number") return
         this.store.updateTask(taskId, { contextTokens: ev.tokens, ...(typeof ev.window === "number" ? { contextWindow: ev.window } : {}) })
@@ -7512,6 +7766,10 @@ export class TaskManager {
         return this.spawnSubtasks(row, ev)
       case "subtask_reports_taken":
         return this.subtaskReportsTaken(row, ev)
+      case "subtask_wait":
+        return this.parkForSubtasks(row, ev)
+      case "subtask_wait_end":
+        return this.wantSlotBack(row, ev)
       case "message_parent": {
         if (!row.parent_task_id) return say("event", "message_parent: this task has no parent task.", { kind: "subtasks" })
         return this.deliverAgentMessage(row, row.parent_task_id, String(ev.message ?? ""), false, ev.fyi === true)
@@ -7537,7 +7795,12 @@ export class TaskManager {
         return
       }
       case "pr": {
-        const url = String(ev.url ?? "")
+        // create_pull_request's PR, or one the runner read in a `gh pr create`'s output ("shell"): only a github.com PR
+        // URL from there, without anything after its number.
+        const shell = ev.source === "shell"
+        const parsed = shell ? parsePrUrl(String(ev.url ?? "")) : null
+        if (shell && !parsed) return
+        const url = parsed ? `https://github.com/${parsed.owner}/${parsed.name}/pull/${parsed.number}` : String(ev.url ?? "")
         const first = row.pr_url !== url
         const headSha = typeof ev.headSha === "string" && /^[0-9a-f]{7,64}$/i.test(ev.headSha) ? ev.headSha : null
         const branch = String(ev.branch ?? row.branch ?? "") || row.branch
@@ -7551,7 +7814,7 @@ export class TaskManager {
           ...(headSha ? { prHeadSha: headSha } : first ? { prHeadSha: null } : {}),
         })
         // The branch too, so a PR's details still find the tasks on its branch once this task moves on (server/prTasks.ts).
-        say("event", `${first ? "Opened" : "Updated"} pull request: ${url}`, { kind: "pr", url, branch })
+        say("event", `${first ? "Opened" : "Updated"} pull request: ${url}`, { kind: "pr", url, branch, ...(shell ? { source: "shell" } : {}) })
         if (first) this.notice(`🔀 **${row.title}** opened a pull request: ${url}`, { taskId })
         this.prs.refresh(taskId)
         return this.emitTask(taskId)
@@ -7608,8 +7871,12 @@ export class TaskManager {
         await this.reconcileCodexDelivery(row)
         await this.takeBackCodexAuth(row)
         if (!this.store.db.open) return
+        // No PR yet: the agent may have opened one some other way (`gh pr create --web`, the API, a browser), or Cody
+        // did; look its branch up on GitHub.
+        if (!row.pr_url && row.current_turn_id) await this.prs.discoverTask(taskId)
+        if (!this.store.db.open) return
         // The agent may have merged or closed its PR during the turn; ask GitHub.
-        const pr = row.pr_url && row.current_turn_id ? await this.prs.check(taskId) : null
+        const pr = row.pr_url && row.current_turn_id ? await this.prs.check(taskId) : (this.store.getTaskRow(taskId)?.pr_state ?? null)
         if (!this.store.db.open) return
         // A failed turn on an Upstash box: read the box now, so a process its cgroup killed for memory counts (auto-sizing).
         if (!ev.ok && !ev.stopped && row.box_id && row.current_turn_id && providerOf(this.provider, row.box_id).ownCgroup) await this.probeDisk(row.box_id, 0).catch(() => null)
@@ -7619,6 +7886,22 @@ export class TaskManager {
       default:
         return
     }
+  }
+
+  /**
+   * A lookup by branch found a PR for a task that had none (PrTracker.discover; the tracker saved it): its agent opened
+   * it without create_pull_request, or Cody opened it on GitHub. Said as create_pull_request's PR is, and a turn
+   * that ends with it counts as one that opened a PR.
+   */
+  private prFound({ taskId, url, branch }: FoundPr) {
+    const row = this.store.getTaskRow(taskId)
+    if (!row) return
+    if (row.current_turn_id) this.store.updateTask(taskId, { turnFlags: { ...this.store.turnFlags(row), sawPr: true } }, { quiet: true, touch: false })
+    this.addEvent(taskId, `Found pull request #${prNumber(url) ?? "?"} on GitHub, on its branch ${branch}: ${url}`, { kind: "pr", url, branch, source: "github" })
+    this.notice(`🔀 **${row.title}** opened a pull request: ${url}`, { taskId })
+    // Its labels, for hooks: the lookup by branch doesn't read them.
+    this.prs.refresh(taskId)
+    this.emitTask(taskId)
   }
 
   /** The tracker saw a PR change state (and maybe moved the task off pr_ready): tell the transcript and the UI. */
@@ -7634,6 +7917,8 @@ export class TaskManager {
     // A merge seen live (not the startup backfill of an old PR): its follow-ups, then the pr.merged hooks.
     const live = info.state === "merged" && (prev === "open" || prev === "draft")
     if (live) this.followUpMerge(row, status)
+    // A sub-task's own PR merged or closed: a parent whose PR merged may have been waiting on it to move to done.
+    if (stateChanged && isFinalPrState(info.state) && row.parent_task_id) this.doneParentAfterSubtask(row)
     // Hooks: a merge seen live, or a resting task's draft marked ready.
     const flags = this.store.turnFlags(row)
     const originHookIds = (row.current_turn_id ? flags.hookIds : flags.lastHookIds) ?? []
@@ -7655,6 +7940,7 @@ export class TaskManager {
     if (row.current_turn_id || !AUTO_DONE_FROM.includes(row.status) || !this.autoDoneOnMerge(row)) return
     const blocker = this.mergeDoneBlocker(row)
     if (blocker === "other_prs") void this.doneIfOtherPrsSettled(row.id, true)
+    else if (blocker === "subtask_prs") this.noteSubtaskPrs(row)
     else if (blocker === "queued") {
       this.addEvent(row.id, `Not moved to done, though PR #${prNumber(row.pr_url) ?? "?"} merged: it has queued messages to answer first.`, { kind: "auto_done_skipped" })
       this.emitTask(row.id)
@@ -7665,6 +7951,8 @@ export class TaskManager {
     if (ev.turnId && row.current_turn_id && ev.turnId !== row.current_turn_id) return // stale event from an older turn
     if (!row.current_turn_id) return
     perfMark(row.id, "turn.end")
+    // The agent may have stopped (or started) a preview's server: its runner is up now to say.
+    void this.previewWatch.check(row.id, "turn_end")
     this.captainWaits.delete(row.id)
     // A Captain reply handed to a wait the agent didn't take: queued (and editable) again, for the next turn.
     this.store.releaseInputs(handoffClaim(row.current_turn_id))
@@ -7676,7 +7964,10 @@ export class TaskManager {
     if (row.compacting) return this.finishCompact(row, ev)
     const flags = this.store.turnFlags(row)
     const uncertain = this.store.hasUncertainCodexInput(row.id)
-    const stopped = Boolean(ev.stopped) || this.stopRequested.has(row.id)
+    // Closed while it ran (closeTask marks it done first): its turn ends as stopped, whatever its runner says, even
+    // when the stop request was lost (Box Yard restarted before the turn's end came in). Never requeued or failed:
+    // only Cody, its Captain or the Coordinator reopen a done task.
+    const stopped = Boolean(ev.stopped) || this.stopRequested.has(row.id) || row.status === "done"
     this.stopRequested.delete(row.id)
     this.holds.get(row.id)?.abort()
     this.holds.delete(row.id)
@@ -7727,7 +8018,8 @@ export class TaskManager {
     const liveKids = stopped ? [] : this.liveSubtasks(row.id)
     const heldForKids = liveKids.length > 0 && (status === "done" || status === "idle" || status === "pr_ready") && !mergedDone
     if (heldForKids) status = "waiting"
-    const askOtherPrs = pr === "merged" && status === "idle" && this.autoDoneOnMerge(row) && this.mergeDoneBlocker(row) === "other_prs"
+    const mergeBlocker = pr === "merged" && status === "idle" && this.autoDoneOnMerge(row) ? this.mergeDoneBlocker(row) : null
+    const askOtherPrs = mergeBlocker === "other_prs"
 
     const result = typeof ev.result === "string" ? ev.result : null
     const noopIgnored = flags.noop && !stopped ? noopBlockers(this.runEvidence(row, flags, status)) : []
@@ -7790,6 +8082,7 @@ export class TaskManager {
     // Done when its PR merges: archived and its box slot freed, as close_task does.
     if (mergedDone) this.mergedDone(row.id)
     else if (askOtherPrs) void this.doneIfOtherPrsSettled(row.id, true)
+    else if (mergeBlocker === "subtask_prs") this.noteSubtaskPrs(this.store.getTaskRow(row.id) ?? row)
     void this.archive(row.id).finally(() => this.schedule())
     this.schedule()
   }
@@ -7815,7 +8108,8 @@ export class TaskManager {
         projectId: row.project_id,
         taskId: row.id,
         sessionId: typeof ev.sessionId === "string" ? ev.sessionId : row.session_id,
-        model: launch?.model ?? row.model ?? null,
+        // The model the CLI said it ran ("opus" runs as claude-opus-5-5), else the one the turn asked for.
+        model: this.store.getTaskTurn(turnId)?.ran_model ?? launch?.model ?? row.model ?? null,
         effort: launch?.effort ?? null,
         trigger: launch?.trigger ?? null,
         resumed: typeof ev.resumed === "boolean" ? ev.resumed : (launch?.resumed ?? false),
@@ -7982,8 +8276,7 @@ export class TaskManager {
   /** The hook events a finished turn raises. A stopped turn raises none: Cody stepped in. */
   private turnEvents(row: TaskRow, status: TaskStatus, more: boolean, quiet: boolean, flags: TurnFlags, livePr: boolean, agentWake = false) {
     const base = { taskId: row.id, turnId: row.current_turn_id, originHookIds: flags.hookIds ?? [], sawPr: Boolean(flags.sawPr) }
-    if (row.schedule_id && ["done", "idle", "pr_ready", "failed"].includes(status) && !more) this.emitTaskEvent({ ...base, type: "schedule.run_finished" })
-    // A quiet run did nothing worth acting on; only schedule.run_finished hooks that include quiet runs see it.
+    // A quiet run did nothing worth acting on, so no hook sees it.
     if (quiet) return
     if (status === "failed") this.emitTaskEvent({ ...base, type: "task.failed" })
     else if (status === "needs_input") this.emitTaskEvent({ ...base, type: "task.needs_input" })
@@ -8015,7 +8308,7 @@ export class TaskManager {
   /** What a run did, to check the agent's noop mark against (shared/quiet.ts). */
   private runEvidence(row: TaskRow, flags: TurnFlags, status: TaskStatus): RunEvidence {
     return {
-      scheduleId: row.schedule_id,
+      timed: this.isTimedRun?.(row.id) ?? false,
       status,
       prUrl: row.pr_url,
       sawPr: flags.sawPr,
@@ -8030,7 +8323,7 @@ export class TaskManager {
   private finishCompact(row: TaskRow, ev: WorkerEvent) {
     this.holds.get(row.id)?.abort()
     this.holds.delete(row.id)
-    const stopped = Boolean(ev.stopped) || this.stopRequested.has(row.id)
+    const stopped = Boolean(ev.stopped) || this.stopRequested.has(row.id) || row.status === "done"
     this.stopRequested.delete(row.id)
     const prev = row.compact_prev_status
     // Closed while it compacted: it stays done.
@@ -8114,7 +8407,7 @@ export class TaskManager {
   /** Tree position and current physical provider support, refreshed when launching the turn. */
   private subtaskPromptInfo(row: TaskRow, boxId: string): SubtaskPromptInfo {
     const parent = row.parent_task_id ? this.store.getTaskRow(row.parent_task_id) : null
-    return { ...this.subtaskLimits(), depth: row.subtask_depth ?? 0, parent: parent ? { id: parent.id, title: parent.title } : null, spawnUnsupported: subtaskProviderProblem(this.environment.physical(boxId)) }
+    return { ...this.subtaskLimits(), depth: row.subtask_depth ?? 0, parent: parent ? { id: parent.id, title: parent.title } : null, spawnUnsupported: subtaskProviderProblem(this.environment.physical(boxId)), ...(isLocalRunnerBox(boxId) ? { ownSlots: true } : {}) }
   }
 
   /**
@@ -8253,6 +8546,43 @@ export class TaskManager {
     }
   }
 
+  /**
+   * wait_for_subtasks started waiting on this computer (the runner parks only where turn.json says parkOnWait): the
+   * turn gives up its Local agents slot until its wait is over (Store.parkTurn), so its sub-tasks can take it. A parent
+   * waiting on 20 sub-tasks under a cap of 3 would otherwise hold a slot they need, and a tree of waiting parents
+   * could hold all of them. Its agent process stays up, idle, meanwhile.
+   */
+  private parkForSubtasks(row: TaskRow, ev: WorkerEvent) {
+    const waitId = parkWaitId(ev.id)
+    if (!waitId || !row.current_turn_id || ev.turnId !== row.current_turn_id || !isLocalRunnerBox(row.box_id)) return
+    if (this.store.parkTurn(row.id, row.current_turn_id, waitId)) this.schedule()
+  }
+
+  /**
+   * Its wait for its sub-tasks is over: a parked turn asks for its slot back and goes on once it has it (giveSlotBack,
+   * in queue order). One that isn't parked (it never was, or has its slot back already) goes on at once. The runner asks
+   * again every so often while it waits, so a lost event or file doesn't hold it up for good.
+   */
+  private async wantSlotBack(row: TaskRow, ev: WorkerEvent) {
+    const waitId = parkWaitId(ev.id)
+    if (!waitId) return
+    if (this.store.wantSlotBack(row.id, waitId)) return this.schedule()
+    await this.writeTaskFile(row.id, slotBackFile(waitId), { waitId, at: Date.now() })
+  }
+
+  /** A parked turn whose wait is over takes its slot here again when one is free; else it waits, and its log says so once. */
+  private giveSlotBack(row: TaskRow) {
+    const boxId = row.box_id
+    const waitId = row.park_wait_id
+    if (!boxId || !waitId) return
+    if (this.store.claimParkedSlot(row.id, boxId, this.slotsFor(boxId))) {
+      void this.writeTaskFile(row.id, slotBackFile(waitId), { waitId, at: Date.now() })
+      return
+    }
+    const wait = isLocalRunnerBox(boxId) ? (this.localWait(row)?.text ?? LOCAL_SLOT_WAIT) : `Waiting for a free slot on ${boxId}`
+    this.noteOnce(row.id, `${row.id}:${waitId}:slot-back`, `${wait}, to go on after its sub-tasks.`)
+  }
+
   /** cancel_subtasks: close these sub-tasks of the task (all its live ones without ids), and theirs. */
   private async cancelSubtasks(row: TaskRow, ids: string[] | null) {
     const kids = this.store.subtaskRows(row.id).filter((k) => (ids ? ids.includes(k.id) : this.liveSubtask(k)) && k.status !== "done")
@@ -8367,6 +8697,18 @@ export class TaskManager {
         from.id,
         "system",
         `Your message to "${to}" was not delivered: ${withOwner("Cody", this.owner())} set ${this.identities.statusOnly(from.project_id) ? "your project" : "its project"} to show the Coordinator its status only, so agents don't message between it and other projects. Ask your Captain with message_captain if you need something from there.`,
+      )
+      this.schedule()
+      return
+    }
+    // Done: only Cody, its Captain or the Coordinator reopen a task, never another agent's message (a parent messaging
+    // a sub-task Cody marked done, or a sub-task its done parent), so it isn't delivered.
+    if (target.status === "done" && target.id !== from.id) {
+      say(from.id, `Message to ${target.title} not delivered: it is done.`, { to: target.id, blocked: true })
+      this.store.queueInput(
+        from.id,
+        "system",
+        `Your message to "${target.title}" (${target.id}) was not delivered: that task is done, and only ${withOwner("Cody", this.owner())}, its project's Captain or the Coordinator reopen a done task. Carry on without it, or ask with message_captain if you need it back.`,
       )
       this.schedule()
       return
@@ -9146,6 +9488,10 @@ export class TaskManager {
         void this.probeDisk(box.id, 60_000).catch(() => null)
     }
     const active = this.store.listTaskRows({ status: ["working", "starting"] })
+    // A running turn's previews, once a minute (PreviewWatch): the agent may stop a server without saying so.
+    for (const row of active) {
+      if (row.status === "working" && row.current_turn_id && row.box_id && (parsePreviews(row.previews_json).length || this.previewWatch.hasDropped(row.id))) void this.previewWatch.check(row.id, "working")
+    }
     const checkedBoxes = new Map<string, Awaited<ReturnType<BoxProvider["health"]>>>()
     const health = async (boxId: string) => {
       if (!checkedBoxes.has(boxId)) checkedBoxes.set(boxId, await this.provider.health(boxId).catch(() => "unknown" as const))
@@ -9382,6 +9728,8 @@ export class TaskManager {
     const fresh = this.store.getTaskRow(row.id)
     if (!fresh || fresh.current_turn_id !== turnId) return
     row = fresh
+    // Closed while it ran: the turn is over, as stopped, and the task stays done rather than queued to carry on.
+    if (row.status === "done") return this.finishTurn(row, { seq: 0, ts: Date.now(), turnId, t: "turn_end", stopped: true, ok: true, exitCode: null })
     const flags = this.store.turnFlags(row)
     const interrupts = (flags.interrupts ?? 0) + 1
     this.holds.get(row.id)?.abort()
@@ -9573,9 +9921,48 @@ export class TaskManager {
   private upsertPreview(taskId: string, link: PreviewLink) {
     const task = this.store.getTask(taskId)
     if (!task) return
+    const boxId = this.store.getTaskRow(taskId)?.box_id
+    if (boxId) this.previewWatch.reported(taskId, boxId, link.port)
     const previews = [...task.previews.filter((p) => p.port !== link.port), link].sort((a, b) => a.port - b.port)
     this.store.updateTask(taskId, { previews })
     this.emitTask(taskId)
+  }
+
+  /**
+   * The task's page is open (POST /api/tasks/:id/previews/check, every minute or so while it shows a preview): look
+   * whether its previews' servers still answer, if its runner is up (PreviewWatch). The answer comes as a task update.
+   */
+  checkPreviews(taskId: string) {
+    this.requireRow(taskId)
+    void this.previewWatch.check(taskId, "viewer")
+  }
+
+  /** Which of `ports` something listens on, on the box; null when the box couldn't say. */
+  private async probePorts(boxId: string, ports: number[]): Promise<Set<number> | null> {
+    if (this.stopped || !ports.length) return null
+    // A box being deleted, or lost, isn't asked anything (its tasks' previews go when they leave it).
+    const box = this.store.getBox(boxId)
+    if (box && box.status !== "ready") return null
+    try {
+      const res = await this.provider.exec(boxId, portProbeCommand(providerOf(this.provider, boxId).nodeBin, ports))
+      return parsePortProbe(res.exitCode, res.stdout)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Whether a routine preview check may run on this box: it's up without being woken or started for it. This computer,
+   * its folder boxes and the SSH machines are; a box running a turn is held up (holdOpen); a Docker container is while
+   * it runs (asking Docker would start a stopped one); an Upstash box that may be asleep (or a GPU pod) only when it's
+   * kept alive. (A box being deleted or lost is never asked: probePorts.)
+   */
+  private previewBoxAwake(boxId: string): boolean {
+    if (this.stopped) return false
+    if (isLocalRunnerBox(boxId) || isLocalBox(boxId) || isMachineBox(boxId)) return true
+    if (this.store.listTaskRows({ boxId }).some((r) => r.current_turn_id)) return true
+    if (isDockerBox(boxId)) return this.docker?.provider.cached().some((c) => c.boxId === boxId && c.state === "running") ?? false
+    return Boolean(this.store.getBox(boxId)?.keep_alive)
   }
 
   private absoluteUrl(url: string) {
@@ -9589,8 +9976,8 @@ export class TaskManager {
   }
 
   /**
-   * What a new task stores as its route: only the explicit choices in create_task. Project routes, Settings and the
-   * routing YAML's defaults/fallback are resolved every turn (agentSettings), so a later change still reaches it.
+   * What a new task stores as its route: only the explicit choices in create_task. Settings and the built-in default
+   * are resolved every turn (agentSettings), so a later change still reaches it.
    */
   private initialRoute(input: { model?: string | null; effort?: Effort | null; routingRule?: string | null; routingReason?: string | null }) {
     return {
@@ -9598,17 +9985,6 @@ export class TaskManager {
       effort: input.effort ?? null,
       routingRule: input.routingRule ?? null,
       routingReason: input.routingReason ?? null,
-    }
-  }
-
-  /** Clear routes that older versions copied from the routing YAML onto task rows (#44), so Settings reaches those tasks again. */
-  private forgetCopiedRoutes() {
-    const config = loadRouting(this.c.dataDir, this.settings.get()).config
-    if (!config) return
-    for (const row of this.store.listTaskRows()) {
-      const project = this.store.getProject(row.project_id)
-      if (!project || !isCopiedDefaultRoute(config, project, row)) continue
-      this.store.updateTask(row.id, { model: null, effort: null, routingRule: null, routingReason: null }, { quiet: true, touch: false })
     }
   }
 

@@ -1,4 +1,4 @@
-// Surfaces that open on demand (Settings, a project's settings, schedules) stay out of the first load: each is its own
+// Surfaces that open on demand (Settings, a project's settings) stay out of the first load: each is its own
 // chunk, fetched once the app has painted and its first requests are done (useWarmLazyParts), so opening one is still
 // instant. Opened before that, it shows its Loading view while the chunk comes in.
 import { useEffect, useState, type ComponentType } from "react"

@@ -127,7 +127,7 @@ An identity set to `status` keeps its projects' content between the owner, their
 - **Outside the tools.** The Coordinator's own summary and recap prompts leave a sealed task's question out. A compaction's task snapshot says `Status only: …` instead of the task's summary, and `read_compaction` masks snapshots written before the seal the same way. Hook notices about its tasks carry no prompt preview, and `{summary}` becomes `(status only: ask the project's Captain)` in a `message_coordinator` hook's prompt and in a `create_task` hook's task title (the new task's prompt keeps it).
 - **The Captain answers with state.** A sealed project's Captain is told to answer the Coordinator with the state of the work (what's done, what's running, which PRs are open, what waits on whom), not code, files, transcripts, notes or anyone's words. `ask_captain` and `wait_for_captain` return only its replies to the Coordinator, not the rest of its chat.
 - **Agents stay on their side.** An agent in a sealed project and one in an open project can't `message_agent` each other (either way, since a reply would come back across); the sender hears why and is pointed at its Captain. Agents within the sealed project, or between two sealed or two open projects, message as before.
-- **Still allowed.** Writes and controls (marking done requires an [explicit owner chat request](owner-chat-close.md), not an agent tool): starting tasks, `send_to_task`, stop, retry, queued-message delivery, note tools, hooks and schedules (their prompts are configuration the Coordinator or the owner wrote, so the Coordinator still reads them).
+- **Still allowed.** Writes and controls (marking done requires an [explicit owner chat request](owner-chat-close.md), not an agent tool): starting tasks, `send_to_task`, stop, retry, queued-message delivery, note tools and hooks (their prompts are configuration the Coordinator or the owner wrote, so the Coordinator still reads them).
 - **One-way for the model.** The Coordinator (or a Captain) can set an identity to `status` with `create_identity`, `update_identity` or `import_detected_identity`, but no tool sets it back to `everything`, moves a sealed project to an identity that shows everything (`assign_identity`), or deletes a sealed identity and moves its projects into a Default that shows everything. The owner does those in Settings › Identities or the project's *Identity / Claude login* picker.
 
 It's a view, not a wall. What remains:
@@ -195,8 +195,6 @@ A token or key itself is never taken through a tool: it goes in Settings › Ide
 | `delete_identity` | Removes it; `move_projects_to_default` moves its projects first, unless that would move sealed projects into a Default that shows everything | Same as update |
 | `assign_identity` | Gives a project an identity: the runner has to fit, no task may be running, and a sealed project can't move to an identity that shows everything | Its own project only |
 | `test_identity` | Checks with GitHub: each token (whose, scopes, expiry), push access to its projects' repos, the author email, the signing key. Saved as the last test | Its own project's identity, for its own repo; not saved |
-
-To try detection on this computer: `npm run test:detect` (read-only and offline; it prints logins, owners, emails and fingerprints only).
 
 ## API
 

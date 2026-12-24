@@ -3,11 +3,12 @@
 // The pick always lives in the text, as "@token" / "!token" / "%token", so the text and what's sent never disagree:
 // - typing: "@" opens the list of places, "!" the list of harnesses, "%" the list of projects, filtered as Cody types;
 //   ↑/↓ move, Enter or Tab picks, Esc backs out a level or closes, a tap picks.
-// - the Where, Harness and Project buttons in the composer's row of icons (the main way on a phone) put that trigger at
+// - the Where and Project buttons in the composer's row of icons (the main way on a phone) put that trigger at
 //   the caret and open the same list, so using them teaches the typed shortcut. When the draft already names a pick of
 //   that kind, the button selects its word instead: the list offers the others, and picking one replaces it.
-//   Where and Harness open a sheet with a search field (PickerSheet): words find any level at once ("fable high",
-//   shared/runTargetSearch.ts), a tap drills; the phone keyboard waits for a tap on the field.
+//   Where opens a sheet with a search field (PickerSheet): words find any level at once ("box large",
+//   shared/runTargetSearch.ts), a tap drills; the phone keyboard waits for a tap on the field. "!" has no button: the
+//   row's readout is the chat's own harness, model and effort (ChatRuns.tsx).
 // The Composer sends the picks as the message's meta.runsOn / meta.agent / meta.project; sent messages show them as
 // chips. Default says what it means (in the buttons' names and the list's header): in a Captain's chat its project's
 // own Runs on and agent, in the Coordinator's each project's.
@@ -25,7 +26,7 @@ import { DismissButton } from "./Modal"
 import { Marked, PickerSheet, groupTogether } from "./PickerSheet"
 import { useAbove } from "../lib/useAbove"
 import { pickerKeyDown } from "../lib/pickerKeys"
-import { useAgentSettings, useCursorModels, useHarnessTargets, useModelCatalog, useProjectRunDefaults, useProjectTargets, useRefreshPicker, useRunTargets } from "../lib/queries"
+import { useAgentSettings, useCodexModels, useCursorModels, useHarnessTargets, useModelCatalog, useProjectRunDefaults, useProjectTargets, useRefreshPicker, useRunTargets } from "../lib/queries"
 import { CURSOR_FALLBACK_MODELS } from "../../../shared/agentCli"
 import { harnessDefaults } from "../../../shared/harnessDefaults"
 import { harnessModelTargets } from "../../../shared/harnessPicks"
@@ -162,7 +163,7 @@ export interface ChatPicksState {
   conflict: string | null
   /** What a send carries. */
   extra: () => ChatPicks
-  /** The kinds with a button: Where and Harness, and Project in the Coordinator's chat. */
+  /** The kinds with a button: Where, and Project in the Coordinator's chat ("!" is typed only). */
   kinds: ListKind[]
   /** A button's press: its trigger in the draft (or its existing pick selected), and its panel/list open. */
   insert: (kind: ListKind) => void
@@ -187,8 +188,10 @@ function itemOf(text: string, at: number): string | null {
 }
 const NO_GROUPS: string[] = []
 const NO_OPTIONS: { options: RunTarget[]; groups: string[] } = { options: [], groups: NO_GROUPS }
-const CAPTAIN_KINDS: ListKind[] = ["runsOn", "agent"]
-const COORDINATOR_KINDS: ListKind[] = ["project", "runsOn", "agent"]
+// No Harness button: the chat's own harness, model and effort readout sits on the row (ChatRuns.tsx), and a message's
+// tasks still take a typed "!" pick.
+const CAPTAIN_KINDS: ListKind[] = ["runsOn"]
+const COORDINATOR_KINDS: ListKind[] = ["project", "runsOn"]
 
 /**
  * The picks' state for a composer's draft. `enabled` false: nothing (task chats, side threads). "%" is on only in the
@@ -234,11 +237,13 @@ export function useChatPicks({
   const settings = useAgentSettings({ enabled: hasBang }).data?.settings
   const claudeModels = useModelCatalog(hasBang)
   const cursorModels = useCursorModels(hasBang)
+  const codexModels = useCodexModels(hasBang)
   const harnesses = useMemo(() => availableHarnesses && harnessModelTargets(availableHarnesses, {
     defaults: harnessDefaults(settings),
     claude: claudeModels.data?.models,
+    codex: codexModels.data?.models,
     cursor: cursorModels.data?.models ?? CURSOR_FALLBACK_MODELS,
-  }), [availableHarnesses, settings?.agentModel, settings?.agentEffort, settings?.agentCodexModel, settings?.agentCodexEffort, settings?.agentCursorModel, settings?.agentOpencodeModel, claudeModels.data?.models, cursorModels.data?.models])
+  }), [availableHarnesses, settings?.agentModel, settings?.agentEffort, settings?.agentCodexModel, settings?.agentCodexEffort, settings?.agentCursorModel, settings?.agentOpencodeModel, claudeModels.data?.models, codexModels.data?.models, cursorModels.data?.models])
   const projects = useProjectTargets(projectOn)
   const refreshPicker = useRefreshPicker(projectId)
   const bangPlaced = useMemo(() => (hasBang && harnesses ? placedIn(value, harnesses, "!", "agent") : NONE), [hasBang, harnesses, value])

@@ -32,10 +32,8 @@ export function appHref(href: string, origin = "http://boxyard.local"): string |
   if (task) params.set("session", decodeId(task[1]!))
   else if (project) {
     if (url.searchParams.get("tab") === "settings") params.set("projectSettings", decodeId(project[1]!))
-    else if (url.searchParams.get("tab") === "schedules") params.set("schedule", decodeId(url.hash.slice(1)) || "all")
     else params.set("captain", decodeId(project[1]!))
-  } else if (/^\/schedules\/?$/.test(url.pathname)) params.set("schedule", decodeId(url.hash.slice(1)) || "all")
-  else if (url.pathname === APP_HOME) {
+  } else if (url.pathname === APP_HOME) {
     // "usage": the Usage modal's range (components/UsageHost.tsx).
     // "ask": an Inbox question's answer sheet (lib/ownerQuestions.ts).
     for (const key of ["task", "project", ...OVERLAY_PARAMS, STACK_PARAM, "projectSettings", "preview", "usage", ASK_PARAM]) {
@@ -123,7 +121,7 @@ function onClickCapture(e: MouseEvent) {
 if (typeof document !== "undefined") document.addEventListener("click", onClickCapture, true)
 
 /**
- * On a desktop: show `ref` (a task, a Captain, the Coordinator, a schedule) and the pins, nothing else
+ * On a desktop: show `ref` (a task, a Captain, the Coordinator) and the pins, nothing else
  * (lib/columns.ts arrangement). The chat shows when it leads, else it hides; the unpinned panels close. A step of
  * its own in history that says its chat and what it opened, so Back shows the entry before as it was. The item already
  * showing as it would is only scrolled into sight.

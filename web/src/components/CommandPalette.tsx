@@ -3,7 +3,7 @@ import { openChat } from "../lib/navigation"
 import { focusComposer, pickFocusesComposer } from "../lib/chatSwitch"
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react"
 import { useLocation, useSearch } from "wouter"
-import { Activity, AlarmClock, Box, CornerDownLeft, ExternalLink, FileText, FolderGit2, FolderPlus, GitPullRequest, Hand, History, Keyboard, LayoutGrid, ListTodo, ListTree, MessageSquarePlus, Pin, PinOff, Search, Settings, X, Zap } from "lucide-react"
+import { Activity, Box, CornerDownLeft, ExternalLink, FileText, FolderGit2, FolderPlus, GitPullRequest, History, Keyboard, LayoutGrid, ListTodo, ListTree, MessageSquarePlus, Pin, PinOff, Search, Settings, X, Zap } from "lucide-react"
 import { QUIET, useArtifacts, useProjects, useTasks } from "../lib/queries"
 import { NEW_TASK, buildItems, newTaskFrom, pushRecent, recentKeyFor, type NewTaskContext, type PaletteCommand, type PaletteItem } from "../lib/palette"
 import { PREFIXES, bumpUsage, currentUsage, normalizeQuery, paletteIndex, paletteRows, parseQuery, rankPalette, type GroupKey, type PaletteRow, type PaletteScope } from "../lib/paletteRank"
@@ -208,7 +208,6 @@ const KIND_ICON: Record<PaletteItem["kind"], typeof Search> = {
   task: ListTodo,
   pr: GitPullRequest,
   project: FolderGit2,
-  schedule: AlarmClock,
   artifact: FileText,
   box: Box,
 }
@@ -224,7 +223,7 @@ const COMMAND_ICON: Partial<Record<PaletteCommand, typeof Search>> = {
   "unpin-project": PinOff,
 }
 
-const GROUP_ICON: Partial<Record<GroupKey, typeof Search>> = { waiting: Hand, working: Activity, recent: History }
+const GROUP_ICON: Partial<Record<GroupKey, typeof Search>> = { working: Activity, recent: History }
 
 const SCOPE_PLACEHOLDER: Record<PaletteScope, string> = {
   command: "Commands and pages…",

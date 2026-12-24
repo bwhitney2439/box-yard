@@ -126,8 +126,8 @@ export const TAP_MS = 350
 
 /**
  * After stop(), the last words and `end` normally arrive within a second. iOS sometimes never sends `end`
- * (a home-screen app thawed mid-session, say), and while stopping, Send and the mic do nothing. So stopping
- * gives up after this long: the session is aborted and what was heard is kept.
+ * (a home-screen app thawed mid-session, say). Stopping gives up after this long: the session is
+ * aborted and what was heard is kept.
  */
 export const STOP_TIMEOUT_MS = 3000
 
@@ -211,6 +211,7 @@ export class DictationMachine {
       this.swallowUp = false
       return
     }
+    if (this.state.phase !== "listening") return
     if (this.state.mode !== "pending" && this.state.mode !== "hold") return
     if (this.state.mode === "pending" && this.now() - this.downAt < TAP_MS) {
       this.set({ mode: "toggle" })
@@ -222,12 +223,13 @@ export class DictationMachine {
   /** A click from the keyboard or assistive tech: on/off. */
   toggle() {
     if (this.state.phase === "idle") this.begin("toggle")
-    else this.finish(false)
+    else if (this.state.phase === "listening") this.finish(false)
   }
 
-  /** Enter while listening: stop, wait for the last words, then send. */
+  /** Enter: stop if still listening, wait for the last words, then send once. */
   stopAndSend() {
     if (this.state.phase === "listening") this.finish(true)
+    else if (this.state.phase === "stopping" && !this.state.error) this.sendAfterEnd = true
   }
 
   /** Stop listening (unmount, tab hidden, Escape). Words already heard are kept. */

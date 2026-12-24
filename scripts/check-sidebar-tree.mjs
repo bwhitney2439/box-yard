@@ -19,7 +19,7 @@ const project = { id: "prj_example", name: "example-app", repo: null, descriptio
 const tasks = Array.from({ length: 13 }, (_, depth) => ({
   id: `task_level${String(depth + 1).padStart(2, "0")}`, projectId: project.id,
   title: `${depth ? "Review" : "Plan"} the example release — nesting level ${depth + 1} with a deliberately long title`,
-  status: "idle", prompt: "", prUrl: null, prState: null, prMergedAt: null, previews: [], waitFor: [], question: null, error: null, scheduleId: null, outcome: null, turnCount: 1, pendingCount: 0,
+  status: "idle", prompt: "", prUrl: null, prState: null, prMergedAt: null, previews: [], waitFor: [], question: null, error: null, outcome: null, turnCount: 1, pendingCount: 0,
   parentTaskId: depth ? `task_level${String(depth).padStart(2, "0")}` : null,
   rootTaskId: depth ? "task_level01" : null, subtaskDepth: depth, createdAt: now - 60_000 + depth, updatedAt: now - 60_000,
 }))

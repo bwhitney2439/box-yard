@@ -1,13 +1,15 @@
-// Side threads: a question about a highlighted passage in the Coordinator chat or a Captain's chat, answered in a
-// panel on the right (server/sideThreads.ts). This keeps their queries, the live events that update them, and which thread each chat has open.
-// A thread can be asked from inside another one (its parent, to any depth), and a Captain's chat keeps the asks about
-// passages of its project's task transcripts, which show in the task's own panel (its slot, taskSlot).
-import { createContext, useCallback, useContext, useSyncExternalStore } from "react"
+// Threads: a question about a highlighted passage in the Coordinator chat or a Captain's chat, a reply to a message,
+// or a question about a task, answered in a panel on the right (server/sideThreads.ts). This keeps their queries, the
+// live events that update them, and which thread each chat has open. A thread can be asked from inside another one
+// (its parent, to any depth), and a Captain's chat keeps the threads about its project's tasks (the box's Thread, or a
+// passage of the transcript), which show in the task's own panel (its slot, taskSlot). Each thread runs on a harness,
+// model and effort of its own (ThreadPicker.tsx), Settings › Quick questions by default.
+import { createContext, useContext, useMemo, useSyncExternalStore } from "react"
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 import { api } from "./api"
 import { newClientId, upsert } from "./queries"
 import { toast } from "./toast"
-import type { SideThread, SideThreadKind, SideThreadMessage, UiEvent } from "../../../shared/types"
+import type { SideThread, SideThreadKind, SideThreadMessage, ThreadPicks, ThreadRuns, UiEvent } from "../../../shared/types"
 import type { RerouteTarget } from "../../../shared/threadRoutes"
 
 /** Which chat a thread hangs off: "coordinator", or the project id of a Captain's chat. */
@@ -75,10 +77,47 @@ export function useChildThreads(chat: ThreadChat, parentId: string | null): Side
   return q.data ?? NONE
 }
 
-/** The asks about passages of a task's transcript (in its project's Captain chat), oldest first: the task's panel lists them. */
-export function useTaskAsks(chat: ThreadChat, taskId: string): SideThread[] {
-  const q = useQuery({ ...listQuery(chat), select: (list: SideThread[]) => list.filter((t) => t.kind === "ask" && t.anchorId === taskId && !t.parentId) })
-  return q.data ?? NONE
+/**
+ * A task's threads, oldest first, which its panel lists: the ones in its project's Captain chat (the box's Thread, and
+ * asks about passages of its transcript), and the side questions the Coordinator answered about it before threads were
+ * the Captain's (kind "task"), each with the chat it's in.
+ */
+export function useTaskThreads(projectId: string | null, taskId: string): { t: SideThread; chat: ThreadChat }[] {
+  const asks = useQuery({ ...listQuery(projectId ?? ""), enabled: Boolean(projectId), select: (list: SideThread[]) => list.filter((t) => t.kind === "ask" && t.anchorId === taskId && !t.parentId) }).data ?? NONE
+  const old = useQuery({ ...listQuery(COORDINATOR_CHAT), select: (list: SideThread[]) => list.filter((t) => t.kind === "task" && t.anchorId === taskId) }).data ?? NONE
+  return useMemo(
+    () => [...old.map((t) => ({ t, chat: COORDINATOR_CHAT })), ...(projectId ? asks.map((t) => ({ t, chat: projectId })) : [])].sort((a, b) => a.t.createdAt - b.t.createdAt),
+    [asks, old, projectId],
+  )
+}
+
+/** What a new thread in this chat runs on, before it picks its own (Settings › Quick questions over the chat's own). */
+export function useThreadDefaults(chat: ThreadChat, enabled = true) {
+  const projectId = projectOf(chat)
+  return useQuery({
+    queryKey: ["thread-defaults", chat],
+    queryFn: () => api<ThreadRuns>(`/api/threads/defaults${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ""}`),
+    staleTime: 30_000,
+    enabled,
+  })
+}
+
+/** Change what a started thread runs on: its next answer runs there, with what was said so far. */
+export function useThreadPicks(chat: ThreadChat, id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (picks: ThreadPicks) => api<SideThread>(`/api/threads/${id}/picks`, { body: picks }),
+    onMutate: (picks) => {
+      const before = qc.getQueryData<SideThread[]>(threadKeys.list(chat))?.find((t) => t.id === id)
+      patch(qc, chat, id, () => ({ harness: picks.harness ?? null, model: picks.model ?? null, effort: picks.effort ?? null }))
+      return { before }
+    },
+    onError: (err: Error, _picks, ctx) => {
+      if (ctx?.before) qc.setQueryData<SideThread[]>(threadKeys.list(chat), (list) => (list ? upsert(list, ctx.before!) : list))
+      toast.error("Couldn't change what the thread runs on", err.message)
+    },
+    onSuccess: (thread) => qc.setQueryData<SideThread[]>(threadKeys.list(chat), (list) => (list ? upsert(list, thread) : list)),
+  })
 }
 
 /** `enabled` false: a draft reply thread, which has no messages on the server yet. */
@@ -104,7 +143,7 @@ const pendingMessage = (threadId: string, id: string, content: string): SideThre
 export function useAskThread(chat: ThreadChat, { reveal = true, slot = chat }: { reveal?: boolean; slot?: ThreadSlot } = {}) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (input: { id: string; messageId: string; anchorId: string; quote: string; question: string; kind?: SideThreadKind; parentId?: string }) =>
+    mutationFn: (input: { id: string; messageId: string; anchorId: string; quote: string; question: string; kind?: SideThreadKind; parentId?: string; picks?: ThreadPicks }) =>
       api<{ thread: SideThread; message: SideThreadMessage }>("/api/threads", {
         body: { ...input, quote: input.kind === "reply" ? undefined : input.quote, projectId: projectOf(chat) },
       }),
@@ -117,6 +156,10 @@ export function useAskThread(chat: ThreadChat, { reveal = true, slot = chat }: {
         kind: input.kind ?? "ask",
         parentId: input.parentId ?? null,
         quote: input.quote.trim(),
+        title: input.question.trim().slice(0, 200),
+        harness: input.picks?.harness ?? null,
+        model: input.picks?.model ?? null,
+        effort: input.picks?.effort ?? null,
         context: null,
         busy: true,
         replies: 1,
@@ -166,35 +209,6 @@ export function useSendThreadMessage(chat: ThreadChat, id: string) {
 }
 
 export const newThreadIds = () => ({ id: newClientId("thr"), messageId: newClientId("thm") })
-
-/**
- * A task's side thread (kind "task", one per task, anchored on its id): Cody's questions to the Coordinator about the
- * task, answered from the task as it stands. The task's agent never sees them. Null until the first question.
- */
-export function useTaskThread(taskId: string): SideThread | null {
-  const q = useQuery({
-    queryKey: threadKeys.list(COORDINATOR_CHAT),
-    queryFn: () => api<SideThread[]>("/api/threads"),
-    staleTime: Infinity,
-    select: (list: SideThread[]) => list.find((t) => t.kind === "task" && t.anchorId === taskId) ?? null,
-  })
-  return q.data ?? null
-}
-
-/** Ask the Coordinator about a task: the first question starts its side thread, the next ones go on in it. */
-export function useAskAboutTask(taskId: string, title: string) {
-  const thread = useTaskThread(taskId)
-  const start = useAskThread(COORDINATOR_CHAT, { reveal: false })
-  const send = useSendThreadMessage(COORDINATOR_CHAT, thread?.id ?? "")
-  const threadId = thread?.id ?? null
-  return useCallback(
-    (question: string) =>
-      threadId
-        ? send.mutateAsync({ id: newClientId("thm"), content: question })
-        : start.mutateAsync({ ...newThreadIds(), anchorId: taskId, quote: title, question, kind: "task" }),
-    [threadId, taskId, title, send.mutateAsync, start.mutateAsync],
-  )
-}
 
 /** `slot`: where the chat's threads show, when that isn't its own panel (a task's). */
 export function useThreadControl(chat: ThreadChat, slot: ThreadSlot = chat) {
@@ -276,6 +290,8 @@ export function applyThreadEvent(qc: QueryClient, ev: UiEvent): boolean {
  */
 export interface OpenThread {
   id: string
+  /** The chat it's in, when that isn't the slot's own (a task's panel showing one of the Coordinator's old side questions). */
+  chat?: ThreadChat
   draft?: ThreadDraft
   expanded?: boolean
   /**
@@ -288,13 +304,15 @@ export interface OpenThread {
 /**
  * A thread not started yet. A reply (the default `kind`): Reply on a message with no replies, `text` the message. An
  * "ask": the selection's Ask, `text` the highlighted passage, `anchorId` the message it's in (or the task whose
- * transcript it's in), and `parentId` the thread it was highlighted in, if it was in one.
+ * transcript it's in), and `parentId` the thread it was highlighted in, if it was in one; or the task box's Thread,
+ * `anchorId` the task and `text` empty. `picks`: what it'll run on, picked before its first message.
  */
 export interface ThreadDraft {
   anchorId: string
   text: string
   kind?: "reply" | "ask"
   parentId?: string
+  picks?: ThreadPicks
 }
 
 /** The draft store's key for a thread's box (lib/composerDraft.ts). */
@@ -319,7 +337,7 @@ export const openThreadId = (chat: ThreadSlot) => open.get(chat)?.id ?? null
 /** What a chat's panel shows, to put it back later (App: a question that gave way to pinned panels). */
 export const openThreadState = (chat: ThreadSlot) => open.get(chat) ?? null
 export const restoreThread = (chat: ThreadSlot, value: OpenThread) => set(chat, value)
-export const openThread = (chat: ThreadSlot, id: string) => set(chat, { id, expanded: open.get(chat)?.expanded })
+export const openThread = (chat: ThreadSlot, id: string, inChat?: ThreadChat) => set(chat, { id, expanded: open.get(chat)?.expanded, ...(inChat && { chat: inChat }) })
 let replies = 0
 
 /**
@@ -331,10 +349,27 @@ export function openAsk(slot: ThreadSlot, ask: { anchorId: string; quote: string
   const same = cur?.draft?.kind === "ask" && cur.draft.anchorId === ask.anchorId && cur.draft.text === ask.quote && cur.draft.parentId === ask.parentId
   set(slot, {
     id: same ? cur.id : newClientId("thr"),
-    draft: { anchorId: ask.anchorId, text: ask.quote, kind: "ask", ...(ask.parentId && { parentId: ask.parentId }) },
+    draft: { anchorId: ask.anchorId, text: ask.quote, kind: "ask", ...(ask.parentId && { parentId: ask.parentId }), ...(same && cur.draft!.picks && { picks: cur.draft!.picks }) },
     expanded: cur?.expanded,
     focus: ++replies,
   })
+}
+
+/**
+ * The task box's Thread: a new thread about the task, not started yet, with the caret in its box. Pressed again while
+ * one is still a draft, it keeps that one (and what's typed in it).
+ */
+export function openTaskThread(taskId: string) {
+  const slot = taskSlot(taskId)
+  const cur = open.get(slot)
+  const same = cur?.draft?.kind === "ask" && cur.draft.anchorId === taskId && !cur.draft.text && !cur.draft.parentId
+  set(slot, { id: same ? cur.id : newClientId("thr"), draft: same ? cur.draft! : { anchorId: taskId, text: "", kind: "ask" }, focus: ++replies })
+}
+
+/** A draft thread's picks, before its first message (ThreadPicker). */
+export function setDraftPicks(slot: ThreadSlot, picks: ThreadPicks) {
+  const cur = open.get(slot)
+  if (cur?.draft) set(slot, { ...cur, draft: { ...cur.draft, picks } })
 }
 
 /**

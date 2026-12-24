@@ -22,6 +22,8 @@ import type { GpuProvider } from "../shared/gpu.js"
 import { DOCKER_NEEDS_CLAUDE_KEY, DOCKER_NEEDS_CODEX_KEY, DOCKER_NEEDS_CURSOR_KEY } from "../shared/docker.js"
 import { cursorKeyCheck } from "./cursor.js"
 import type { AgentCli } from "../shared/agentCli.js"
+import { NO_PLUGINS, has, notAddedMessage } from "../shared/plugins.js"
+import type { PluginStore } from "./plugins.js"
 
 export const CHECK_TIMEOUT_MS = 15_000
 /** A real `claude` call takes a few seconds to start. */
@@ -50,6 +52,8 @@ export interface SetupDeps {
   machinesProblem?: () => string | null
   /** Whether Settings › Credentials › More logins has a login for `harness` (server/agentLogins.ts): it signs agents in too. */
   addedLogin?: (harness: "claude" | "codex") => boolean
+  /** The harnesses and runners the owner added: nothing else is offered or required. */
+  plugins?: PluginStore
 }
 
 /** The setup choice of where agents run, in its own kv entry. */
@@ -63,6 +67,8 @@ const RUNNER_DEFAULT_KV = "setup_runner_default"
 const PROVIDER_KV = "setup_runner_provider"
 /** What's missing on an install from before the fresh-install default, before the owner picks where agents run. */
 export const NO_RUNNER_CHOICE = "a choice of where agents run"
+/** What's missing before onboarding's first step: which harnesses and box providers to use. */
+export const NO_PLUGIN_CHOICE = "a choice of harnesses and box providers"
 /** A look at this computer's tools and logins is reused this long. */
 export const LOCAL_CHECK_TTL_MS = 60_000
 
@@ -176,8 +182,12 @@ export class Setup {
    * any cloud when there's no project to ask. A Cursor task (`cli` "cursor", `claudeKey` then says whether it has a
    * Cursor API key) needs one everywhere but this computer and SSH machines, which can have their own cursor-agent login.
    */
-  async runnerProblem(runner: Runner, claudeKey?: boolean, cli: AgentCli = "claude", gpuCloud?: GpuProvider): Promise<string | null> {
+  async runnerProblem(runner: Runner, claudeKey?: boolean, askedCli?: AgentCli, gpuCloud?: GpuProvider): Promise<string | null> {
     const { c, credentials } = this.d
+    // Only what the owner added (Settings › Plugins): the harness when one is named, and the runner (its GPU cloud).
+    const unadded = this.pluginProblem(askedCli ?? null, runner, gpuCloud)
+    if (unadded) return unadded
+    const cli = askedCli ?? "claude"
     // SSH machines say for themselves whether they have the task's CLI and a login (placement waits for one with the reason).
     if (runner === "ssh") {
       return this.d.machinesProblem ? this.d.machinesProblem() : "SSH machines aren't available on this Box Yard"
@@ -240,6 +250,14 @@ export class Setup {
     return null
   }
 
+  /** Why `cli` (when named) on `runner` isn't allowed because the owner hasn't added it, or null. No plugin store: all are. */
+  pluginProblem(cli: AgentCli | null, runner: Runner | null, gpuCloud?: GpuProvider | null): string | null {
+    const plugins = this.d.plugins
+    if (!plugins) return null
+    if (cli && !plugins.has(cli)) return notAddedMessage(cli)
+    return runner ? plugins.runnerProblem(runner, gpuCloud) : null
+  }
+
   status(): SetupStatus {
     const { c, credentials } = this.d
     const mock = isMockRun(c)
@@ -257,9 +275,12 @@ export class Setup {
     const codexSet = set("codexAuthJson") || set("codexApiKey") || Boolean(this.d.addedLogin?.("codex")) || local?.codexLogin === true
     // The Coordinator needs a sign-in for the CLI it runs on; agents set to the other one say so when they start.
     const coordinatorCli = this.d.settings.get().orchestratorCli
+    const plugins = this.d.plugins?.state() ?? NO_PLUGINS
     const missing: string[] = []
+    // Onboarding's first step, mock mode too: nothing is shown until the owner adds it.
+    if (this.d.plugins && !plugins.chosen) missing.push(NO_PLUGIN_CHOICE)
     // Before the choice, a box key isn't the only way: "This computer" needs none.
-    if (boxesRequired && !set("upstashBoxApiKey")) missing.push(provider === null ? NO_RUNNER_CHOICE : CREDENTIAL_INFO.upstashBoxApiKey.label)
+    if (boxesRequired && !set("upstashBoxApiKey") && (!this.d.plugins || has(plugins, "upstash"))) missing.push(provider === null ? NO_RUNNER_CHOICE : CREDENTIAL_INFO.upstashBoxApiKey.label)
     if (onComputer && !mock && local && coordinatorCli === "claude" && !local.tools.find((t) => t.key === "claude")?.found) missing.push("Claude Code on this computer")
     if (!mock && coordinatorCli === "claude" && !claudeSet) missing.push("Claude sign-in")
     if (!mock && coordinatorCli === "codex" && !codexSet) missing.push("Codex sign-in")
@@ -289,6 +310,7 @@ export class Setup {
       github: { state: creds.githubToken.state },
       owner: { name: info.settings.ownerName, source: info.sources.ownerName },
       runner: { choice, provider, default: this.defaultRunner(), installDefault: this.installDefault() },
+      plugins,
       upstash: { available: mock || c.boxProvider === "local" || set("upstashBoxApiKey") },
       local,
       restart,

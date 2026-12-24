@@ -1,13 +1,14 @@
-// A task's published files: one "N files" chip in the header that opens a drawer (a bottom sheet on phones)
+// A task's published files: a "Files" row in the task header's ⋯ menu that opens a drawer (a bottom sheet on phones)
 // with image thumbnails and a compact list, and the small "published" row in the transcript. Ordering, grouping
 // and filtering are in lib/taskFiles.ts. The drawer's open state lives here, so opening it never re-renders the
 // transcript.
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import type { MenuItem } from "./MessageActions"
 import { File, FileCode, FileImage, FileText, FileWarning, Files, Film, Music, Search, X } from "lucide-react"
 import { Modal } from "./Modal"
 import { ArtifactLink } from "./FileLink"
 import { formatSize } from "./Attachments"
-import { HEADER_CHIP, HEADER_FOLD, META_CHIP, TAP_AREA, TimeAgo, cx } from "./ui"
+import { TAP_AREA, TimeAgo, cx } from "./ui"
 import { useArtifacts } from "../lib/queries"
 import { FILTER_MIN, fileKind, fileType, galleryOf, isImageFile, isUnseen, latestAt, listFiles, seenKey, shortTitle, unseenCount, type TaskFile } from "../lib/taskFiles"
 import type { PreviewKind } from "../lib/filePreview"
@@ -33,8 +34,12 @@ function useFilesSeen(taskId: string): [number | null, (at: number) => void] {
   return [seen, mark]
 }
 
-/** `quiet`: the task header's faint pill; `fold`: there, it narrows to the icon and the count (HEADER_FOLD). The icon is a stack of files: the paperclip is the composer's Attach. */
-export function FilesChip({ taskId, projectId, files, quiet = false, fold = false }: { taskId: string; projectId: string | null; files: Artifact[]; quiet?: boolean; fold?: boolean }) {
+/**
+ * The task's files as a row of the task header's ⋯ menu ("Files", its count, and a sky dot while some are new since
+ * the drawer was last opened), and the drawer that row opens. `fresh` lets ⋯ itself carry the dot, so new files
+ * still show with the menu closed. The drawer's open state lives here, so opening it never re-renders the transcript.
+ */
+export function useTaskFiles(taskId: string, projectId: string | null, files: Artifact[]): { item: MenuItem | null; fresh: number; drawer: ReactNode } {
   const [open, setOpen] = useState(false)
   const [seen, markSeen] = useFilesSeen(taskId)
   // What was new when the drawer opened stays marked while it is open.
@@ -47,29 +52,28 @@ export function FilesChip({ taskId, projectId, files, quiet = false, fold = fals
   }, [open, latest, markSeen])
   useEffect(() => setOpen(false), [taskId])
 
-  if (!files.length) return null
-  const label = `${files.length} file${files.length === 1 ? "" : "s"}`
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => {
-          setSeenAtOpen(seen)
-          setOpen(true)
-        }}
-        aria-haspopup="dialog"
-        aria-label={fresh ? `${label}, ${fresh} new` : label}
-        title={fresh ? `${label}, ${fresh} new since you last looked` : "Files this task published"}
-        className={cx(quiet ? cx(HEADER_CHIP, "bg-zinc-900 font-normal text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200") : cx(META_CHIP, "border-zinc-800 bg-zinc-900/60 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"), fold && HEADER_FOLD.chip, "focus-visible:ring-2 focus-visible:ring-yard-500 focus-visible:outline-none")}
-      >
-        <Files className={cx("h-3 w-3 text-zinc-400", fold && HEADER_FOLD.icon)} /> {files.length}
-        <span className={cx(fold && HEADER_FOLD.label)}> file{files.length === 1 ? "" : "s"}</span>
-        {/* New files since the drawer was last opened (none before it ever was): a dot, with the count in the tooltip and the label. */}
-        {fresh > 0 && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" aria-hidden data-testid="files-new-dot" />}
-      </button>
-      {open && <FilesDrawer taskId={taskId} projectId={projectId} files={files} seenAt={seenAtOpen} onClose={() => setOpen(false)} />}
-    </>
-  )
+  if (!files.length) return { item: null, fresh: 0, drawer: null }
+  return {
+    item: {
+      icon: Files,
+      label: "Files",
+      hint: fresh ? `${fresh} new since you last looked` : undefined,
+      dialog: true,
+      run: () => {
+        setSeenAtOpen(seen)
+        setOpen(true)
+      },
+      badge: (
+        <span className="flex items-center gap-1.5">
+          {fresh > 0 && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" aria-hidden data-testid="files-new-dot" />}
+          <span className="rounded-full bg-zinc-800 px-1.5 text-[11px] text-zinc-400 tabular-nums">{files.length}</span>
+        </span>
+      ),
+      testId: "task-menu-files",
+    },
+    fresh,
+    drawer: open ? <FilesDrawer taskId={taskId} projectId={projectId} files={files} seenAt={seenAtOpen} onClose={() => setOpen(false)} /> : null,
+  }
 }
 
 function FilesDrawer({ taskId, projectId, files, seenAt, onClose }: { taskId: string; projectId: string | null; files: Artifact[]; seenAt: number | null; onClose: () => void }) {

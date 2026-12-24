@@ -23,9 +23,9 @@ import type { ComposerExtra } from "./Composer"
 export const sendToHint = () => `Send to… (type > or ${chordLabel(sendToChord, isMacPlatform(navigator.platform))})`
 
 /** Destination choice and delivery stay in Composer, away from transcript renders. No new server routing surface. */
-export function useSendTo({ enabled, draftKey, value, setValue, input, onPick }: {
+export function useSendTo({ enabled, draftKey, value, setValue, input }: {
   enabled: boolean; draftKey: string; value: string; setValue: (value: string) => void
-  input: RefObject<HTMLTextAreaElement | null>; onPick?: () => void
+  input: RefObject<HTMLTextAreaElement | null>
 }) {
   const chosen = useDraft(draftKey).destination ?? null
   const choose = (destination: SendDestination | null) => writeDraft(draftKey, (draft) => ({ ...draft, destination: destination ?? undefined }))
@@ -79,7 +79,6 @@ export function useSendTo({ enabled, draftKey, value, setValue, input, onPick }:
       choose(destination)
       confirm(null)
       close()
-      onPick?.()
     })
     el?.focus()
     if (!sheet && token) el?.setSelectionRange(token.start, token.start)

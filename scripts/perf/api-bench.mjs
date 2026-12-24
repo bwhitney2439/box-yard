@@ -32,7 +32,6 @@ const PATHS = [
   "/api/boxes",
   "/api/cloud",
   "/api/usage",
-  "/api/schedules",
   `/api/projects/${HEAVY_PROJECT}/captain`,
   `/api/projects/${HEAVY_PROJECT}/captain/messages`,
   "/api/captains/recent",

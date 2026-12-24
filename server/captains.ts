@@ -52,7 +52,10 @@ import { isCredentialsLogin } from "../shared/agentLogins.js"
 import { MISSING_SESSION, codexErrorText } from "./codex.js"
 import { CAPTAIN_TOOLS, CHAT_ALLOWED_TOOLS, attachedImages, chatClaudeLogin, codexAttachmentNote, codexChatLaunch, codexManagerNote, type ChatLaunch, type OwnClaudeLogin } from "./chatAgent.js"
 import { limitsOf, recordLimits } from "./loginLimits.js"
-import { codexModel, type ManagerCli } from "../shared/agentCli.js"
+import type { ManagerCli } from "../shared/agentCli.js"
+import { chatRun, chatRuns, readChatPicks, settingsModel, writeChatPicks, type ChatRun } from "./chatRuns.js"
+import { checkPicks } from "./sideThreads.js"
+import { notAddedMessage } from "../shared/plugins.js"
 import { TurnClock, turnTiming, type McpHandshakes } from "./turnTimings.js"
 import { perfMark } from "./perfTrace.js"
 import { captainReplyWakes, takeFyiMarker } from "./captainWake.js"
@@ -63,7 +66,7 @@ import { NO_PICKS, turnPicks, type TurnPicks } from "../shared/runTargets.js"
 import { pickNotes } from "./runTargets.js"
 import { CAPTAIN_STOPPED_REPLY, STOPPED_LINE, STOPPED_META, STOPPED_NOTE } from "./stoppedTurn.js"
 import { CaptainRepo, DEFAULT_REPO_TUNING, ago, captainsWithClones, cloneDenyRules, hasLeftoverClone, reposToRemove, type GitAuth, type RepoTuning } from "./captainRepo.js"
-import { CAPTAIN_WARM_IDLE_MINUTES, type Attachment, type CaptainCompaction, type CaptainMessage, type CaptainSource, type CaptainState, type CompactionRecord, type CompactionTaskSnapshot, type ContextUsage, type Project, type Task } from "../shared/types.js"
+import { CAPTAIN_WARM_IDLE_MINUTES, type Attachment, type CaptainCompaction, type CaptainMessage, type CaptainSource, type CaptainState, type ChatRuns, type Effort, type ThreadPicks, type CompactionRecord, type CompactionTaskSnapshot, type ContextUsage, type Project, type Task } from "../shared/types.js"
 
 const TURN_TIMEOUT_MS = 15 * 60_000
 const NO_UPDATE = "(no update)"
@@ -88,7 +91,7 @@ interface RunAsk {
   images?: string[]
 }
 /** Which sender a turn counts as started by when it answers several: the highest-ranked. */
-const TRIGGER_RANK: CaptainSource[] = ["cody", "coordinator", "agent", "schedule", "hook"]
+const TRIGGER_RANK: CaptainSource[] = ["cody", "coordinator", "agent", "hook"]
 interface RunResult {
   ok: boolean
   error: string
@@ -159,7 +162,6 @@ export interface CaptainSendOptions {
 const SOURCE_LABEL: Record<CaptainSource, string> = {
   cody: "From Cody",
   coordinator: "From the Coordinator",
-  schedule: "From a schedule",
   hook: "From a hook",
   agent: "From an agent",
 }
@@ -278,6 +280,8 @@ export class CaptainManager {
   claudeLogin: ((projectId: string) => OwnClaudeLogin | null) | null = null
   /** Whether a project's identity shows the Coordinator its status only (app.ts: Identities.statusOnly). */
   statusOnly: ((projectId: string) => boolean) | null = null
+  /** Which harnesses the owner has added (Settings › Plugins), set by app.ts: a chat pick on a removed one is dropped. */
+  harnessAllowed: (cli: ManagerCli) => boolean = () => true
   /** The Coordinator turn running now (Orchestrator.turnKey): messages it sends carry it, so a fan-out is known by it. */
   coordinatorTurn: (() => string | null) | null = null
   /** The Coordinator turn's "@" and "!" picks (Orchestrator.turnPicks): messages it sends carry them, so the Captain applies them too. */
@@ -330,6 +334,7 @@ export class CaptainManager {
         () => this.gitAuth?.(project.id) ?? null,
         () => (this.connectors ? this.connectors({ kind: "captain", projectId: project.id }) : Promise.resolve(NO_SESSION_CONNECTORS)),
         () => this.projectDefaults?.(project.id) ?? null,
+        (cli) => this.harnessAllowed(cli),
         (text) => this.onOwnerQuestion?.(project.id, text),
       )
       this.captains.set(project.id, captain)
@@ -618,7 +623,7 @@ export class CaptainManager {
   }
 
   /**
-   * On startup, like Orchestrator.resumeScheduled: a Captain whose turn the last stop cut off before it replied, or
+   * On startup, like Orchestrator.resumeQueued: a Captain whose turn the last stop cut off before it replied, or
    * with messages queued for a turn that never came, answers them now.
    */
   resume() {
@@ -684,15 +689,39 @@ class Captain {
   /** Its read-only clone of the project's repo, made on first use (server/captainRepo.ts). */
   readonly repo: CaptainRepo
 
-  /** The CLI every Captain runs on now (Settings › Coordinator › Captains). */
-  private cli(): ManagerCli {
-    return this.settings.get().captainCli
+  /** What it runs on now: its chat's own picks (server/chatRuns.ts) over Settings › Coordinator › Captains. */
+  private runsOn(): ChatRun {
+    return chatRun(this.settings.get(), true, readChatPicks(this.store, this.project.id), this.harnessAllowed)
   }
 
-  /** Its model: Settings › Captain model, or the Captains' Codex model on Codex (null: Codex's default). */
+  /** The CLI it runs on now. */
+  private cli(): ManagerCli {
+    return this.runsOn().cli
+  }
+
+  /** Its model: the chat's pick, else Settings' Captain model for its CLI (null: Codex's default). */
   private model(): string | null {
-    const st = this.settings.get()
-    return st.captainCli === "codex" ? codexModel(null, st.captainCodexModel) : st.captainModel
+    return this.runsOn().model
+  }
+
+  /** Its effort: the chat's pick, else Settings' Captain effort. */
+  private effort(): Effort {
+    return this.runsOn().effort
+  }
+
+  /** What its chat runs on, with its own picks (CaptainState.runs). */
+  chatRuns(): ChatRuns {
+    return chatRuns(this.settings.get(), true, readChatPicks(this.store, this.project.id), this.harnessAllowed)
+  }
+
+  /** Pick what its chat runs on (null: Settings'); its next turn runs there. Settings and other Captains stay as they are. */
+  setChatPicks(picks: ThreadPicks): ChatRuns {
+    const checked = checkPicks(picks)
+    if (checked.harness && !this.harnessAllowed(checked.harness)) throw new BadRequestError(notAddedMessage(checked.harness))
+    writeChatPicks(this.store, this.project.id, checked)
+    // A warm process on the old model or harness is dropped or restarted, as after a Settings change.
+    this.settingsChanged()
+    return this.chatRuns()
   }
 
   constructor(
@@ -718,6 +747,8 @@ class Captain {
     private readonly connectors: () => Promise<SessionConnectors> = () => Promise.resolve(NO_SESSION_CONNECTORS),
     /** Its project's live defaults for new tasks (TaskManager.projectDefaults), the last line of [Project now]. */
     private readonly defaults: () => ProjectDefaults | null = () => null,
+    /** Which harnesses the owner has added (Settings › Plugins): a chat pick on a removed one is dropped. */
+    private readonly harnessAllowed: (cli: ManagerCli) => boolean = () => true,
     /** A question for Cody to wait for an Inbox item without a Coordinator notice (status only, or a tool result had it). */
     private readonly ownerAsked: (text: string) => void = () => {},
   ) {
@@ -751,7 +782,7 @@ class Captain {
   }
 
   /**
-   * The connectors this run gets, with OAuth tokens refreshed when they have under 45 minutes left. Every kind of run
+   * The connectors this run gets, with their tokens and secret env vars. Every kind of run
    * gets the same, so a summary or /compact keeps the turn's tools (and its prompt cache); only a turn may call them
    * (claudeArgs). Codex runs get none yet.
    */
@@ -955,6 +986,8 @@ class Captain {
 
   /** Settings were saved: off ends its warm process, a new idle time applies to it now, and one for old settings starts again. */
   settingsChanged() {
+    // What its chat runs on may have changed with them.
+    this.publishState()
     if (!this.warmOn()) return this.dropWarm()
     this.armWarmTimer()
     if (this.warm && !this.warm.busy) void this.prewarm()
@@ -1118,6 +1151,7 @@ class Captain {
       error: this.lastError,
       autoTurns: this.autoTurns,
       throttledUntil: this.loopGuard.throttledUntil,
+      runs: this.chatRuns(),
     }
   }
 
@@ -1150,11 +1184,12 @@ class Captain {
       denyRules: () => cloneDenyRules(this.repo.dir),
       cli: () => this.cli(),
       model: () => this.model(),
-      effort: () => this.settings.get().captainEffort,
+      effort: () => this.effort(),
       compactionsDir: this.compactionsDir,
       caller: { kind: "captain", projectId: id },
       claudeLogin: () => this.claudeLogin(),
-      login: () => (this.cli() === "claude" && this.claudeLogin() ? null : (this.logins()?.heldBy(this.loginHolder, this.cli()) ?? null)),
+      modelFor: (cli) => settingsModel(this.settings.get(), true, cli),
+      login: (cli = this.cli()) => (cli === "claude" && this.claudeLogin() ? null : (this.logins()?.heldBy(this.loginHolder, cli) ?? null)),
       usage: { source: "captain", projectId: id },
     }
   }
@@ -1694,7 +1729,7 @@ class Captain {
   private claudeArgs(kind: RunKind, sessionId: string, resume: boolean, connectors: SessionConnectors = NO_SESSION_CONNECTORS): string[] {
     const st = this.settings.get()
     const session = resume ? ["--resume", sessionId] : ["--session-id", sessionId]
-    const model = ["--model", st.captainModel]
+    const model = ["--model", this.model() ?? st.captainModel]
     // Same tools, system prompt and effort on every kind of run, so the summary and /compact passes hit the
     // turn's prompt cache (see Orchestrator.claudeArgs).
     return [
@@ -1719,16 +1754,18 @@ class Captain {
       ...session,
       ...model,
       "--effort",
-      st.captainEffort,
+      this.effort(),
     ]
   }
 
   /** Box Yard's part of the system prompt. Settings are read here, so changes apply from the next run. */
   private systemPrompt(): string {
     const st = this.settings.get()
-    const clone = st.captainCli === "claude" ? this.repo.dir : null
-    const base = `${captainPrompt(this.project, st.ownerName, noteBudgetOf(st, this.store.getProject(this.project.id)), this.statusOnly(), clone)}\n\n${routingInstructions(this.c.dataDir, st)}\n\n${compactionIndexPrompt(new CompactionIndex(this.store, `captain:${this.project.id}`, this.compactionsDir))}`
-    return st.captainCli === "codex" ? `${base}\n\n${codexManagerNote(st.ownerName)}` : base
+    const clone = this.cli() === "claude" ? this.repo.dir : null
+    const project = this.store.getProject(this.project.id)
+    const cursor = ((project ?? this.project).agentCli ?? st.agentCli) === "cursor"
+    const base = `${captainPrompt(this.project, st.ownerName, noteBudgetOf(st, project), this.statusOnly(), clone)}\n\n${routingInstructions(st, { compact: true, cursor })}\n\n${compactionIndexPrompt(new CompactionIndex(this.store, `captain:${this.project.id}`, this.compactionsDir))}`
+    return this.cli() === "codex" ? `${base}\n\n${codexManagerNote(st.ownerName)}` : base
   }
 
   private readRules(): string[] {
@@ -1751,9 +1788,8 @@ class Captain {
 
   /** How this run starts: Claude Code with its flags, or Codex (which has no /compact or /context: see doCompact). */
   private launch(kind: RunKind, sessionId: string, resume: boolean, images: string[], login: PickedLogin | null, connectors: SessionConnectors = NO_SESSION_CONNECTORS): ChatLaunch {
-    const st = this.settings.get()
     const logins = this.logins()
-    if (st.captainCli === "codex") {
+    if (this.cli() === "codex") {
       // Codex logs in with the rotation's login, else Settings › Credentials' Codex login: project identities have no
       // Codex login of their own.
       return codexChatLaunch({
@@ -1764,7 +1800,7 @@ class Captain {
         mcp: this.mcp,
         resume: resume ? sessionId : null,
         model: this.model(),
-        effort: st.captainEffort,
+        effort: this.effort(),
         instructions: (kind === "summary" ? this.compactionSystemPrompt : null) ?? this.systemPrompt(),
         images,
       })
@@ -1782,7 +1818,7 @@ class Captain {
     return { cli: "claude", bin: bin!, args: [...pre, ...this.claudeArgs(kind, sessionId, resume, connectors)], env, translate: null, after() {}, login: loginRef }
   }
 
-  /** One run of the CLI, with the connectors it gets put together (and refreshed) first. */
+  /** One run of the CLI, with the connectors it gets put together first. */
   private async run(prompt: string, sessionId: string, resume: boolean, kind: RunKind = "turn", ask: RunAsk = {}): Promise<RunResult> {
     const connectors = await this.sessionConnectors()
     // A warm process being started for the next turn (prewarm): this run takes it, or drops it, once it's there.
@@ -1811,7 +1847,7 @@ class Captain {
       const login = retry ? retry.login : this.pickLogin(kind, resume)
       const launch = this.launch(kind, sessionId, resume, ask.images ?? [], login, connectors)
       const cliName = launch.cli === "codex" ? `codex (${this.c.codexBin})` : `claude (${this.c.claudeBin})`
-      const effort = this.settings.get().captainEffort
+      const effort = this.effort()
       const warm = retry ? (this.dropWarm(), null) : this.warmFor(kind, launch, sessionId, resume)
       // Its reply into the chat as it's written, without what the chat never shows (shared/captainStream.ts).
       const streamer = kind === "turn" && launch.cli === "claude" && this.settings.get().captainStreamReplies ? new CaptainStreamer() : null
@@ -2046,7 +2082,7 @@ class Captain {
         kind: r.kind,
         projectId: this.project.id,
         sessionId: r.sessionId,
-        model: r.model ?? this.settings.get().captainModel,
+        model: r.model ?? this.model() ?? "codex",
         effort: r.effort,
         trigger: r.kind === "turn" ? (r.ask.trigger ?? null) : "compaction",
         resumed: r.resume,

@@ -18,8 +18,7 @@ const routes = [
   ['coordinator', '/'], ['captain', '/?captain=prj_contrast'],
   ['task', '/?session=task_contrast-idle'], ['subtask', '/?session=task_contrast-child'],
   ['failed-task', '/?session=task_contrast-failed'], ['asking-task', '/?session=task_contrast-needs_input'],
-  ['project-settings', '/?projectSettings=prj_contrast'], ['schedules', '/?schedule=all'],
-  ['schedule-detail', '/?schedule=sch_contrast'], ['new-schedule', '/?schedule=all&new=schedule'], ['usage', '/?usage=7'],
+  ['project-settings', '/?projectSettings=prj_contrast'], ['usage', '/?usage=7'],
   ...sections.map((s) => [`settings-${s}`, `/?settings=${s}`]),
 ]
 const results = [], errors = []
@@ -36,7 +35,7 @@ try {
       await page.goto(base + url)
       await page.locator('textarea').first().waitFor()
       if (name.startsWith('settings-')) await page.locator(`[data-settings-category="${name.slice(9)}"]`).waitFor({ state: 'visible' })
-      else if (name === 'usage' || name === 'project-settings' || name === 'new-schedule') await page.getByRole('dialog').last().waitFor()
+      else if (name === 'usage' || name === 'project-settings') await page.getByRole('dialog').last().waitFor()
       await page.waitForTimeout(180)
       assert.equal(await page.locator('html').evaluate((el) => el.classList.contains('dark')), theme === 'dark')
       await page.addScriptTag({ content: axe.source })

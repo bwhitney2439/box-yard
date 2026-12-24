@@ -1,5 +1,5 @@
-// "I opened this PR": every link to a GitHub pull request in the app (NewTabLink, so PrChip, the PR sheet's Open on
-// GitHub and PR links in messages) says so when it's clicked, and the server counts only later comments as new on its
+// "I opened this PR": every link to a GitHub pull request in the app (NewTabLink, so PrChip, the header's PR chip, the
+// details' links and PR links in messages) says so when it's clicked, and the server counts only later comments as new on its
 // tasks (server/prComments.ts). The answer comes back as a task update on the event stream, so nothing waits here.
 import { prViewKey } from "../../../shared/prComments"
 

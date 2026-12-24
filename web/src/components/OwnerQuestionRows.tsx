@@ -1,11 +1,17 @@
-// The Inbox's question rows: a Captain's questions for Cody (docs/specs/inbox-owner-questions.md › In the Inbox), first
-// in "Waiting on you" (Sidebar.tsx WaitingOnYou), above the tasks, newest first: they ask, and asks lead. A row is the
-// amber question icon, "Captain for <project>" with the project's square, the time, and the first question on a line
-// of its own; a tap opens its answer sheet (OwnerQuestionSheet.tsx, `?ask=`). 44px to a finger, a treeitem to the
-// keyboard like the task rows. Their order holds while the list updates (useStableOrder): one answered in another tab
-// dims in place until the list re-sorts, one dismissed here goes at once (its Undo brings it back).
+// The Inbox's question rows: a Captain's questions for Cody (docs/specs/inbox-owner-questions.md › In the Inbox), in
+// their own "Questions for you" box at the top of the sidebar's list (OwnerQuestionsSection), newest first: they ask,
+// and asks lead. Upstream's "Waiting on you" section, which first held them, left the sidebar (AgentSystemLabs#133); the
+// box is drawn only while a question is open. A row is the amber question icon, "Captain for <project>" with the
+// project's square, the time, and the first question on a line of its own; a tap opens its answer sheet
+// (OwnerQuestionSheet.tsx, `?ask=`). 44px to a finger, a treeitem to the keyboard like the task rows. Their order holds
+// while the list updates (useStableOrder): one answered in another tab dims in place until the list re-sorts, one
+// dismissed here goes at once (its Undo brings it back).
 import { memo, useId, useMemo } from "react"
 import { MessageCircleQuestion } from "lucide-react"
+import { useProjects } from "../lib/queries"
+import { usePendingCloses } from "../lib/inbox"
+import { useOpenOwnerQuestions, useOwnerQuestions } from "../lib/ownerQuestions"
+import { useTiles } from "../lib/taskTiles"
 import { firstLine, type OwnerQuestion } from "../../../shared/ownerQuestions"
 import { isOpenQuestion, newestFirst, openOwnerQuestion } from "../lib/ownerQuestions"
 import { useStableOrder } from "../lib/useStableOrder"
@@ -25,11 +31,13 @@ const plainLine = (item: OwnerQuestion) => firstLine(item, 160).replace(/[*_`#>]
  * The rows, at most `limit` (the rest wait behind "Show all n"). `questions` holds every item the list knows,
  * closed ones too, so a row closed elsewhere dims rather than jumps; `closing` are those dismissed in their Undo window.
  */
-export const OwnerQuestionRows = memo(function OwnerQuestionRows({ questions, closing, limit, projects }: {
+export const OwnerQuestionRows = memo(function OwnerQuestionRows({ questions, closing, limit, projects, level = 2 }: {
   questions: readonly OwnerQuestion[]
   closing: ReadonlySet<string>
   limit: number
   projects: ReadonlyMap<string, ProjectLine>
+  /** Their tree level: 1 when they're the sidebar's own rows (OwnerQuestionsSection). */
+  level?: number
 }) {
   // A new item, or one that left the list, sorts afresh: a question never waits off screen for the list to settle.
   const ids = useMemo(() => questions.map((q) => q.id).join(), [questions])
@@ -41,19 +49,19 @@ export const OwnerQuestionRows = memo(function OwnerQuestionRows({ questions, cl
   return (
     <div ref={stable.listRef} data-testid="owner-question-rows" className="space-y-px">
       {shown.map(({ item, stale }) => (
-        <OwnerQuestionRow key={item.id} item={item} stale={stale} project={projects.get(item.projectId)} />
+        <OwnerQuestionRow key={item.id} item={item} stale={stale} project={projects.get(item.projectId)} level={level} />
       ))}
     </div>
   )
 })
 
-const OwnerQuestionRow = memo(function OwnerQuestionRow({ item, stale, project }: { item: OwnerQuestion; stale: boolean; project: ProjectLine | undefined }) {
+const OwnerQuestionRow = memo(function OwnerQuestionRow({ item, stale, project, level }: { item: OwnerQuestion; stale: boolean; project: ProjectLine | undefined; level: number }) {
   const id = useId()
   const name = project?.name ?? "a project"
   const line = plainLine(item)
   return (
     <div
-      {...treeItem(askKey(item.id), 2, id)}
+      {...treeItem(askKey(item.id), level, id)}
       data-stable-key={item.id}
       data-testid="owner-question-row"
       data-closed={stale || undefined}
@@ -80,6 +88,36 @@ const OwnerQuestionRow = memo(function OwnerQuestionRow({ item, stale, project }
           <TimeAgo ts={item.createdAt} />
         </span>
       </button>
+    </div>
+  )
+})
+
+const NO_QUESTIONS: OwnerQuestion[] = []
+
+/**
+ * "Questions for you": the open Inbox questions above the projects, in the amber box "Waiting on you" had. Nothing
+ * when none is open; no cap, since a question is rare and each one waits on Cody.
+ */
+export const OwnerQuestionsSection = memo(function OwnerQuestionsSection() {
+  const questions = useOwnerQuestions().data ?? NO_QUESTIONS
+  const open = useOpenOwnerQuestions().length
+  const closing = usePendingCloses()
+  const projects = useProjects()
+  const colors = useTiles().colors
+  // Each row's project line, the same object across renders so the memo'd rows can skip.
+  const lines = useMemo(() => new Map((projects.data ?? []).map((p) => [p.id, { name: p.name, color: colors.get(p.id) }])), [projects.data, colors])
+  const headId = useId()
+  if (!open) return null
+  return (
+    <div data-testid="owner-questions-section" className="mt-1 mb-2 rounded-lg border border-amber-300/15 bg-amber-300/[0.03]">
+      <div id={headId} className="flex min-h-8 items-center gap-2 pl-2 text-[11px] font-semibold tracking-wider text-amber-200/80 uppercase pointer-coarse:min-h-11">
+        <MessageCircleQuestion className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 truncate">Questions for you</span>
+        <span className="grid h-4 min-w-4 place-items-center rounded-full bg-amber-400 px-1 text-[10px] font-semibold tracking-normal text-zinc-950 tabular-nums">{open}</span>
+      </div>
+      <div role="group" aria-labelledby={headId} className="space-y-px px-1 pb-1">
+        <OwnerQuestionRows questions={questions} closing={closing} limit={Infinity} projects={lines} level={1} />
+      </div>
     </div>
   )
 })

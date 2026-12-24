@@ -1,9 +1,9 @@
-<!-- 03 · Category table — a mixed branch: features, fixes, docs, tests, refactors in one PR.
+<!-- 03 · Category table — a mixed branch: features, fixes, docs, refactors in one PR.
      The table at the top is the whole PR at a glance; each category section expands one row group. -->
 
 <One or two sentences: the theme that ties the branch together, and the headline item.>
 
-**Contents:** [📋 At a glance](#user-content-at-a-glance) · [✨ Features](#user-content-features) · [🐛 Fixes](#user-content-fixes) · [📝 Docs](#user-content-docs) · [🧪 Tests](#user-content-tests) · [📸 Screenshots](#user-content-screenshots) · [🧭 Diagram](#user-content-diagram) · [⚠️ Risk](#user-content-risk) · [🔧 Technical overview](#user-content-technical-overview) · [📓 Notes](#user-content-notes)
+**Contents:** [📋 At a glance](#user-content-at-a-glance) · [✨ Features](#user-content-features) · [🐛 Fixes](#user-content-fixes) · [📝 Docs](#user-content-docs) · [📸 Screenshots](#user-content-screenshots) · [🧭 Diagram](#user-content-diagram) · [⚠️ Risk](#user-content-risk) · [🔧 Technical overview](#user-content-technical-overview) · [📓 Notes](#user-content-notes)
 
 ## 📋 At a glance <a id="at-a-glance"></a>
 
@@ -13,7 +13,6 @@
 | ✨ | Feature | **<hook>** — <one clause> | <…> |
 | 🐛 | Fix | **<hook>** — <symptom → now> | <…> |
 | 📝 | Docs | **<hook>** — <what page changed> | `docs/<page>.md` |
-| 🧪 | Tests | **<hook>** — <what is now covered> | `test/<file>.test.ts` |
 | ♻ | Refactor | **<hook>** — <no behaviour change; what moved> | `server/ or web/src/` |
 
 ## ✨ Features <a id="features"></a>
@@ -28,10 +27,6 @@
 ## 📝 Docs <a id="docs"></a>
 
 - **<Hook>.** <Which of the DOCS PAGES, and what claim it now makes.>
-
-## 🧪 Tests <a id="tests"></a>
-
-- **<Hook>.** <What the new test proves; where it would have caught the old bug.>
 
 ## 📸 Screenshots <a id="screenshots"></a>
 
@@ -80,9 +75,9 @@ flowchart LR
 ## 🔧 Technical overview <a id="technical-overview"></a>
 
 - **Features.** <Mechanism, three sentences; files with a clause each.>
-- **Fixes.** <Root cause and the one-line change; the regression test's name.>
-- **Refactor.** <What moved where, and the proof nothing changed (same test count, a diff of the rendered output).>
-- **Gate.** <`npm run typecheck`, `npm run build` and `npm run test:fast` green on committed, stable HEAD; or what did not run and why.>
+- **Fixes.** <Root cause and the one-line change; how it was verified.>
+- **Refactor.** <What moved where, and the proof nothing changed (a diff of the rendered output, the same screenshots).>
+- **Gate.** <`npm run typecheck` and `npm run build` green on committed, stable HEAD; or what did not run and why.>
 
 ## 📓 Notes <a id="notes"></a>
 

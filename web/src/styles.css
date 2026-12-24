@@ -47,12 +47,25 @@
 
 /* The app already shares one zinc surface/ink scale and semantic accent palette. Resolve those
    tokens here, including opacity utilities, so dialogs, chats and lazy panels agree without
-   changing their layout or rerendering transcripts. Dark keeps its surfaces and accents;
-   muted ink is lifted enough to read on the chat and composer. */
+   changing their layout or rerendering transcripts.
+   Dark is a soft dark gray, not near-black, with off-white ink: Tailwind's #09090b base under #fafafa ink is 19:1,
+   which halates (glyphs bloom, worst with astigmatism). The base is now #131316 and the brightest ink #ececee (15.7:1);
+   body text (zinc-200) is 13.6:1. Each surface step (950 base → 900 panels → 800 raised/borders → 700) keeps the old
+   step's contrast, so panels, cards and borders separate as before. Muted ink (400-600) is lifted to stay ≥ 4.5:1
+   on zinc-800, the lightest surface it sits on. Accents keep their hues. */
 :root { color-scheme: dark; --focus-ink: var(--color-yard-400); }
 :root.dark {
-  --color-zinc-500: #94949e;
-  --color-zinc-600: #8c8c96;
+  --color-zinc-950: #131316;
+  --color-zinc-900: #1e1e22;
+  --color-zinc-800: #2c2c32;
+  --color-zinc-700: #46464e;
+  --color-zinc-600: #9a9aa4;
+  --color-zinc-500: #a0a0aa;
+  --color-zinc-400: #ababb5;
+  --color-zinc-300: #c8c8ce;
+  --color-zinc-200: #dcdce0;
+  --color-zinc-100: #e4e4e7;
+  --color-zinc-50: #ececee;
 }
 :root:not(.dark) {
   color-scheme: light;
@@ -161,9 +174,12 @@ body {
 /* A solid indicator supplements the many translucent focus rings. The offset separates it
    from gold primary actions; both themes meet 3:1 on the adjacent app surfaces.
    Text focus outlines the whole rounded composer, including its attachments and toolbar.
-   Scope :has() to the text row's direct child so transcript updates don't affect this match. */
+   Scope :has() to the text row's direct child so transcript updates don't affect this match.
+   A chat's scroller (StickyScroll's [data-scroller]) is focusable (tabindex=-1) only so the keyboard scrolls it after
+   Jump to end. It is the whole panel, so a ring there reads as a stray frame, and Chrome draws one once a key is
+   pressed after a click or text selection in the chat. Its rows and controls keep their own indicators. */
 [data-composer-box]:has(> div > [data-chat-composer]:focus),
-:where(button, a, input, textarea, select, [tabindex]):focus-visible {
+:where(button, a, input, textarea, select, [tabindex]:not([data-scroller])):focus-visible {
   outline: 2px solid var(--focus-ink);
   outline-offset: 2px;
 }
@@ -171,6 +187,11 @@ body {
 /* The composer's indicator lies over its 1px border: one ring, not a gold line around a gray one. */
 [data-composer-box]:has(> div > [data-chat-composer]:focus) {
   outline-offset: -1px;
+}
+
+/* Nor the browser's default ring. Keep this out of the list above: a minifier may fold it into the same :is(). */
+[data-scroller]:focus-visible {
+  outline: none;
 }
 
 /* The box supplies the textarea's indicator. Other composer controls keep their own outlines. */
@@ -358,7 +379,7 @@ body.resizing iframe {
 .settings-body button { min-width: 44px; }
 .settings-body input, .settings-body select, .settings-body textarea { max-width: 100%; }
 .settings-body [data-settings-category], .settings-body [data-settings-field] { min-width: 0; }
-.settings-searching [data-settings-category] { margin-bottom: 2rem; }
+.settings-searching [data-settings-category] { margin-bottom: 1rem; }
 .settings-searching [data-settings-context], .settings-searching [data-settings-description] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .settings-body *, .settings-body *::before, .settings-body *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
@@ -371,6 +392,32 @@ body.resizing iframe {
 .settings-dialog > footer > [role=alert] { flex: 1 0 100%; }
 
 .settings-dialog > header button { min-height: 44px; min-width: 44px; }
+
+/* Density belongs to Settings, not every form that shares Field/Select/inputClass. Touch stays 44px at any width. */
+.settings-dialog .form-field > :not(:last-child) { margin-block-end: 0.25rem; }
+@media (pointer: coarse) {
+  .settings-dialog input:not([type=checkbox]):not([type=radio]),
+  .settings-dialog select, .settings-dialog textarea { font-size: 16px; }
+}
+@media (pointer: fine) {
+  .settings-dialog .settings-body input:not([type=checkbox]):not([type=radio]),
+  .settings-dialog .settings-body select,
+  .settings-dialog .settings-body button,
+  .settings-dialog .settings-body label:has(input[type=checkbox]),
+  .settings-dialog .settings-body label:has(input[type=radio]) { min-height: 32px; }
+  .settings-dialog .form-input, .settings-dialog .form-select {
+    padding-block: 0.25rem;
+    padding-left: 0.625rem;
+    font-size: 0.875rem;
+  }
+  .settings-dialog .form-input { padding-right: 0.625rem; }
+  .settings-dialog .settings-search-box { min-height: 32px; }
+  .settings-dialog .settings-search-input { font-size: 0.875rem; }
+  .settings-dialog > header button, .settings-dialog > footer > button { min-height: 32px; }
+  .settings-dialog > header button { min-width: 32px; }
+  .settings-dialog > footer { padding-block: 0.5rem; }
+}
+
 
 /* A summary jump marks its source until the next interaction. No timed fade or motion. */
 [data-chat-highlight] {

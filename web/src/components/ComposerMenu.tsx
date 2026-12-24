@@ -44,7 +44,7 @@ export function useMoreMenu(): MoreMenuState {
   }, [])
   useEffect(() => {
     if (!open) return
-    // A press anywhere else closes it, but not one in a dialog a line opened (Pull requests).
+    // A press anywhere else closes it, but not one in a dialog a line opened.
     const away = (e: PointerEvent) => {
       const t = e.target as Element | null
       if (!t || menu.current?.contains(t) || button.current?.contains(t) || t.closest?.("[role=dialog]")) return

@@ -5,6 +5,7 @@ import {
   HOOK_VARIABLES,
   PR_TRIGGERS,
   SAMPLE_HOOK_VARS,
+  TIME_ACTIONS,
   TRIGGER_INFO,
   VARIABLE_INFO,
   hookProblems,
@@ -25,6 +26,7 @@ import {
   type HookVariable,
   type HookVars,
 } from "../../../shared/hooks"
+import { nextRuns } from "../../../shared/cron"
 import type { Task } from "../../../shared/types"
 
 /**
@@ -36,7 +38,7 @@ export const TRIGGER_HINT: Partial<Record<HookTrigger, string>> = {
     "The agent finished a turn and stopped: idle, PR ready or done. Turns that only another agent's message started, and that changed nothing, are skipped unless you include them in Filters.",
   "task.pr_ready": "A turn ended with an open PR. Fires once per commit; merged and closed PRs are skipped.",
   "task.needs_input": "The agent asked you a question and is waiting for your answer.",
-  "schedule.run_finished": "A project schedule's run ended. Runs with nothing to do are skipped unless you include them in Filters.",
+  time: "At the times a cron gives, in a time zone. It messages the Captain or the Coordinator, or starts a task, with no task event behind it.",
 }
 export const ACTION_HINT: Partial<Record<HookAction, string>> = {
   send_to_task: "Send the prompt to the same task. Its agent picks up where it left off.",
@@ -59,11 +61,10 @@ export function variableHint(v: HookVariable): string {
  * The closed Filters row in a line: "every task · skips draft PRs and turns other agents woke". A skip the draft
  * includes again drops out of the sentence.
  */
-export function filtersSummary(d: Pick<HookDraft, "trigger" | "includeDrafts" | "includeQuiet" | "includeAgentWakes">, filterCount: number): string {
+export function filtersSummary(d: Pick<HookDraft, "trigger" | "includeDrafts" | "includeAgentWakes">, filterCount: number): string {
   const skips: string[] = []
   if (!d.includeDrafts) skips.push("draft PRs")
   if (d.trigger === "task.finished" && !d.includeAgentWakes) skips.push("turns other agents woke")
-  if (d.trigger === "schedule.run_finished" && !d.includeQuiet) skips.push("runs with nothing to do")
   const scope = filterCount ? `${filterCount} set` : "every task"
   return skips.length ? `${scope} · skips ${skips.join(" and ")}` : scope
 }
@@ -82,6 +83,9 @@ export type HookInput = HookFields & { filters: HookFilters }
 export interface HookDraft {
   name: string
   trigger: HookTrigger
+  /** A time hook's cron and time zone ("" for the server's default zone). */
+  cron: string
+  timezone: string
   action: HookAction
   taskTitle: string
   prompt: string
@@ -96,7 +100,6 @@ export interface HookDraft {
   labels: string
   excludeLabels: string
   includeDrafts: boolean
-  includeQuiet: boolean
   includeAgentWakes: boolean
   template: HookTemplate | null
 }
@@ -104,6 +107,8 @@ export interface HookDraft {
 export const emptyDraft = (): HookDraft => ({
   name: "",
   trigger: "task.finished",
+  cron: DEFAULT_CRON,
+  timezone: "",
   action: "send_to_task",
   taskTitle: "",
   prompt: "",
@@ -117,7 +122,6 @@ export const emptyDraft = (): HookDraft => ({
   labels: "",
   excludeLabels: "",
   includeDrafts: false,
-  includeQuiet: false,
   includeAgentWakes: false,
   template: null,
 })
@@ -130,13 +134,14 @@ const fromFilters = (f: HookFilters) => ({
   labels: (f.labels ?? []).join(", "),
   excludeLabels: (f.excludeLabels ?? []).join(", "),
   includeDrafts: Boolean(f.includeDrafts),
-  includeQuiet: Boolean(f.includeQuiet),
   includeAgentWakes: Boolean(f.includeAgentWakes),
 })
 
 export const draftFromHook = (h: Hook): HookDraft => ({
   name: h.name,
   trigger: h.trigger,
+  cron: h.cron ?? DEFAULT_CRON,
+  timezone: h.timezone ?? "",
   action: h.action,
   taskTitle: h.taskTitle ?? "",
   prompt: h.prompt,
@@ -164,6 +169,8 @@ export const draftFromTemplate = (t: HookTemplateView): HookDraft => ({
 export const splitLabels = (text: string) => [...new Set(text.split(",").map((l) => l.trim()).filter(Boolean))]
 
 export function draftFilters(d: HookDraft, projectScoped: boolean): HookFilters {
+  // A time hook has no task to match: only a global one's project counts.
+  if (d.trigger === "time") return normalizeFilters({ projectId: projectScoped ? null : d.projectFilter || null })
   return normalizeFilters({
     projectId: projectScoped ? null : d.projectFilter || null,
     titleRegex: d.titleRegex,
@@ -172,16 +179,18 @@ export function draftFilters(d: HookDraft, projectScoped: boolean): HookFilters 
     labels: splitLabels(d.labels),
     excludeLabels: splitLabels(d.excludeLabels),
     includeDrafts: d.includeDrafts,
-    includeQuiet: d.includeQuiet,
     includeAgentWakes: d.includeAgentWakes,
   })
 }
 
 export function draftToInput(d: HookDraft, projectId: string | null): HookInput {
+  const timed = d.trigger === "time"
   return {
     projectId,
     name: d.name.trim(),
     trigger: d.trigger,
+    cron: timed ? d.cron.trim() : null,
+    timezone: timed ? d.timezone.trim() || null : null,
     filters: draftFilters(d, Boolean(projectId)),
     action: d.action,
     taskTitle: d.action === "create_task" ? d.taskTitle.trim() || null : null,
@@ -194,18 +203,56 @@ export function draftToInput(d: HookDraft, projectId: string | null): HookInput 
   }
 }
 
-/** What stops the draft from saving, as sentences. */
-export function draftProblems(d: HookDraft): string[] {
+/** What stops the draft from saving, as sentences. `projectId`: the hook's project, null for a global hook. */
+export function draftProblems(d: HookDraft, projectId: string | null = null): string[] {
   const max = Number(d.maxFiresPerTask)
+  const timed = d.trigger === "time"
   return hookProblems({
     name: d.name,
     prompt: d.prompt,
+    trigger: d.trigger,
     action: d.action,
     taskTitle: d.taskTitle,
-    filters: { titleRegex: d.titleRegex, promptRegex: d.promptRegex },
-    maxFiresPerTask: d.maxFiresPerTask.trim() === "" ? NaN : max,
+    projectId,
+    cron: timed ? d.cron : null,
+    timezone: timed ? d.timezone.trim() || null : null,
+    filters: timed ? { projectId: d.projectFilter || null } : { titleRegex: d.titleRegex, promptRegex: d.promptRegex },
+    maxFiresPerTask: timed ? undefined : d.maxFiresPerTask.trim() === "" ? NaN : max,
   })
 }
+
+/** A new time hook's cron: weekdays at 9:00. */
+export const DEFAULT_CRON = "0 9 * * 1-5"
+
+/** One-click crons for the time field. */
+export const CRON_PRESETS = [
+  { label: "Weekdays 9:00", cron: "0 9 * * 1-5" },
+  { label: "Every morning", cron: "0 8 * * *" },
+  { label: "Mondays 9:00", cron: "0 9 * * 1" },
+  { label: "Nightly 2:00", cron: "0 2 * * *" },
+  { label: "Every hour", cron: "0 * * * *" },
+] as const
+
+/** The next `count` times a time hook's cron gives, in its zone; [] when the cron doesn't parse or never comes round. */
+export function upcomingRuns(cron: string, timezone: string, now: number, count = 3): number[] {
+  try {
+    return nextRuns(cron, now, timezone, count)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * The draft with a new trigger. Moving to "time" swaps an action it can't take (send to the task) for the
+ * nearest one it can: the Captain for a project hook, the Coordinator for a global one.
+ */
+export function withTrigger(d: HookDraft, trigger: HookTrigger, projectId: string | null): HookDraft {
+  const action = trigger === "time" && !TIME_ACTIONS.includes(d.action) ? (projectId ? "message_captain" : "message_coordinator") : d.action
+  return { ...d, trigger, action }
+}
+
+/** The actions the editor offers for a trigger. */
+export const actionsFor = (trigger: HookTrigger, all: readonly HookAction[]) => (trigger === "time" ? all.filter((a) => TIME_ACTIONS.includes(a)) : all)
 
 const PR_VARS = ["pr_number", "pr_url", "head_sha"]
 
@@ -214,6 +261,11 @@ export function draftWarnings(d: HookDraft): string[] {
   const out: string[] = []
   const text = `${d.prompt}\n${d.action === "create_task" ? d.taskTitle : ""}`
   for (const name of unknownVariables(text)) out.push(`{${name}} isn't a variable, so it's sent as written.`)
+  if (d.trigger === "time") {
+    const taskVars = HOOK_VARIABLES.filter((v) => v !== "project" && text.includes(`{${v}}`))
+    if (taskVars.length) out.push(`A time hook has no task, so ${taskVars.map((v) => `{${v}}`).join(", ")} ${taskVars.length === 1 ? "is" : "are"} empty. Only {project} is filled in.`)
+    return out
+  }
   if (!PR_TRIGGERS.includes(d.trigger) && PR_VARS.some((v) => text.includes(`{${v}}`))) out.push("This trigger can fire for tasks without a PR; PR variables are empty then.")
   if (d.allowSelfTrigger) out.push("It can fire on turns its own prompt started. Keep fires per task low so it can't loop for long.")
   return out
@@ -243,7 +295,6 @@ export function filterChips(f: HookFilters, projectName: (id: string) => string 
   if (f.labels?.length) out.push(`Label ${f.labels.join(" or ")}`)
   if (f.excludeLabels?.length) out.push(`Not ${f.excludeLabels.join(", ")}`)
   if (f.includeDrafts) out.push("Drafts too")
-  if (f.includeQuiet) out.push("Quiet runs too")
   if (f.includeAgentWakes) out.push("Agent wakes too")
   return out
 }

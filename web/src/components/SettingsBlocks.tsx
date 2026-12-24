@@ -149,8 +149,8 @@ export function Row({ id, label, help, more, hint, changed, wide, children }: { 
   return (
     // Two columns by the row's own width, not the window's: at 125% zoom the sidebar leaves the help text a sliver. In
     // search results the first row keeps its rule and padding, under its category's one-line header (Panel).
-    <SettingsField label={label} className="@container border-t border-zinc-900 py-4 first:border-t-0 first:pt-0 in-[.settings-searching]:first:border-t! in-[.settings-searching]:first:pt-4!">
-      <div className={cx("grid grid-cols-1 gap-x-8 gap-y-2", !wide && "@md:grid-cols-[minmax(0,1fr)_17rem]")}>
+    <SettingsField label={label} className="@container border-t border-zinc-900 py-3 first:border-t-0 first:pt-0 in-[.settings-searching]:first:border-t! in-[.settings-searching]:first:pt-3!">
+      <div className={cx("grid grid-cols-1 gap-x-5 gap-y-1.5", !wide && "@[36rem]:grid-cols-[minmax(0,1fr)_17rem]")}>
         <div className="min-w-0">
           <span className={LABEL_LINE}>
             <label htmlFor={id} id={labelId} className={SETTING_LABEL}>
@@ -158,7 +158,7 @@ export function Row({ id, label, help, more, hint, changed, wide, children }: { 
             </label>
             <SourceHint changed={Boolean(changed)} />
           </span>
-          <div className={cx("mt-1", SETTING_HELP)}>
+          <div className={cx("mt-0.5", SETTING_HELP)}>
             {/* The id is on the sentence alone, so More isn't read out as part of it. */}
             <span id={helpId}>{highlightSettingsText(help)}</span>
             {more && <HelpMore about={label}>{more}</HelpMore>}
@@ -227,7 +227,7 @@ export function PanelFrame({ title, description, inNav, compact, children }: { t
       {compact ? <h3 className="-mx-2">{compact}</h3> : <h3 className={cx("text-base font-semibold text-zinc-50", inNav && "@max-3xl/settings-tabs:sr-only")}>{title}</h3>}
       {/* Under the dropdown it's the panel's first line: smaller there, so it doesn't outrank the field labels. */}
       {!compact && <p data-settings-description className={cx("text-sm text-zinc-500", inNav ? "@3xl/settings-tabs:mt-1 @max-3xl/settings-tabs:text-xs @max-3xl/settings-tabs:leading-relaxed" : "mt-1")}>{description}</p>}
-      <div className={compact ? undefined : "mt-6"}>{children}</div>
+      <div className={compact ? undefined : "mt-3"}>{children}</div>
     </>
   )
 }

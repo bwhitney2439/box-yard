@@ -13,7 +13,7 @@ const ERROR_TEXT: Record<DictationError, string> = {
 }
 
 /** The composer's mic: press and hold to talk, release to stop; a click (or Enter/Space on it) toggles. */
-export function MicButton({ machine, touch }: { machine: DictationMachine; touch: boolean }) {
+export function MicButton({ machine, touch, onFocusInput }: { machine: DictationMachine; touch: boolean; onFocusInput: () => void }) {
   const settings = useDictationSettings()
   const state = useDictationState(machine)
   if (!settings.enabled || !dictationSupported()) return null
@@ -26,25 +26,28 @@ export function MicButton({ machine, touch }: { machine: DictationMachine; touch
       type="button"
       variant="ghost"
       size="sm"
-      className={cx("h-11 w-11 shrink-0 touch-none !p-0 select-none pointer-fine:@min-[32rem]/composer:h-8 pointer-fine:@min-[32rem]/composer:min-h-0 pointer-fine:@min-[32rem]/composer:w-8 pointer-fine:@min-[32rem]/composer:min-w-0", on && "bg-red-500/15 !text-red-400 hover:bg-red-500/25")}
+      className={cx("h-11 w-11 shrink-0 touch-none !p-0 select-none pointer-fine:h-8 pointer-fine:min-h-0 pointer-fine:w-8 pointer-fine:min-w-0", on && "bg-red-500/15 !text-red-400 hover:bg-red-500/25")}
       title={label}
       aria-label={label}
       aria-pressed={on}
       data-testid="mic"
-      // Keep focus (and the caret) in the textarea.
+      // Prevent native button focus. The activation below moves focus to the textarea without changing its selection.
       onMouseDown={(e) => e.preventDefault()}
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         if (e.button !== 0) return
         e.preventDefault()
         e.currentTarget.setPointerCapture?.(e.pointerId)
+        onFocusInput()
         machine.press()
       }}
       onPointerUp={() => machine.release()}
       onPointerCancel={() => machine.release()}
       onClick={(e) => {
         // Pointer clicks are handled by down/up; detail 0 is a keyboard or assistive-tech click.
-        if (e.detail === 0) machine.toggle()
+        if (e.detail !== 0) return
+        onFocusInput()
+        machine.toggle()
       }}
     >
       <Mic className="h-4 w-4" aria-hidden />
@@ -53,14 +56,14 @@ export function MicButton({ machine, touch }: { machine: DictationMachine; touch
 }
 
 /** "Listening…" with the words heard so far (gray until final), or why dictation stopped. */
-export function DictationStatus({ machine }: { machine: DictationMachine }) {
+export function DictationStatus({ machine, onFocusInput }: { machine: DictationMachine; onFocusInput: () => void }) {
   const state = useDictationState(machine)
   if (state.error)
     return (
       <div role="alert" className="flex items-start gap-2 px-2 pb-2 text-xs text-amber-300">
         <Mic className="mt-0.5 h-3.5 w-3.5 shrink-0" />
         <span className="min-w-0 flex-1">{ERROR_TEXT[state.error]}</span>
-        <button type="button" className="-my-3 grid h-11 w-11 shrink-0 place-items-center rounded-lg text-zinc-500 hover:text-zinc-200 pointer-fine:-my-1 pointer-fine:h-6 pointer-fine:w-6" aria-label="Dismiss" onClick={() => machine.clearError()}>
+        <button type="button" className="-my-3 grid h-11 w-11 shrink-0 place-items-center rounded-lg text-zinc-500 hover:text-zinc-200 pointer-fine:-my-1 pointer-fine:h-6 pointer-fine:w-6" aria-label="Dismiss" onClick={() => { onFocusInput(); machine.clearError() }}>
           <X className="h-3.5 w-3.5" />
         </button>
       </div>

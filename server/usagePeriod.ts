@@ -21,8 +21,6 @@ export interface PeriodClaudeRow {
   projectName: string | null
   taskId: string | null
   taskTitle: string | null
-  scheduleId: string | null
-  scheduleName: string | null
   model: string | null
   startedAt: number
   durationMs: number
@@ -69,9 +67,9 @@ export function bucketSize(from: number, to: number) {
   return to - from <= 36 * HOUR ? HOUR : DAY
 }
 
-/** Coordinator, Captain, agent or schedule run. Older Captain rows are orchestrator rows with a project id. */
-export function usageCategory(r: Pick<PeriodClaudeRow, "source" | "projectId" | "scheduleId">): UsageCategory {
-  if (r.source === "task") return r.scheduleId ? "schedules" : "agents"
+/** Coordinator, Captain or agent. Older Captain rows are orchestrator rows with a project id. */
+export function usageCategory(r: Pick<PeriodClaudeRow, "source" | "projectId">): UsageCategory {
+  if (r.source === "task") return "agents"
   if (r.source === "captain" || r.projectId) return "captains"
   return "coordinator"
 }
@@ -83,7 +81,6 @@ const CATEGORY_LABEL: Record<UsageCategory, string> = {
   coordinator: "Coordinator",
   captains: "Captains",
   agents: "Agents (tasks)",
-  schedules: "Schedule runs",
   boxes: "Boxes",
 }
 
@@ -129,7 +126,6 @@ export function buildUsagePeriod(input: PeriodInput): UsagePeriodReport {
   const logins = new Rows()
   const sources = new Rows()
   const captainsByProject = new Rows()
-  const schedules = new Rows()
 
   for (const r of input.claude) {
     if (r.startedAt < from || r.startedAt >= to) continue
@@ -154,8 +150,7 @@ export function buildUsagePeriod(input: PeriodInput): UsagePeriodReport {
     if (cat === "coordinator" || cat === "captains") {
       tasks.add(cat, () => ({ key: cat, label: CATEGORY_LABEL[cat], detail: "Not a task", other: true, category: cat }), r)
     } else if (r.taskId) {
-      const detail = [r.projectName, r.scheduleName ? `${r.scheduleName} run` : null].filter(Boolean).join(" · ") || null
-      tasks.add(r.taskId, () => ({ key: r.taskId!, label: r.taskTitle ?? r.taskId!, detail, href: `/tasks/${r.taskId}`, category: cat }), r)
+      tasks.add(r.taskId, () => ({ key: r.taskId!, label: r.taskTitle ?? r.taskId!, detail: r.projectName, href: `/tasks/${r.taskId}`, category: cat }), r)
     } else tasks.add("deleted", () => ({ key: "deleted", label: "Deleted tasks", other: true, category: cat }), r)
 
     const model = r.model || "unknown"
@@ -164,14 +159,10 @@ export function buildUsagePeriod(input: PeriodInput): UsagePeriodReport {
     if (r.loginId) logins.add(r.loginId, () => ({ key: r.loginId!, label: loginName({ label: r.loginLabel ?? "Removed login", last4: r.loginLast4 ?? "" }) }), r)
     else logins.add("usual", () => ({ key: "usual", label: "Usual login", detail: "Not from the rotation: env vars, a project's own login, this computer's", other: true }), r)
 
-    sources.add(cat, () => ({ key: cat, label: CATEGORY_LABEL[cat], category: cat, ...(cat === "schedules" || cat === "agents" ? { runs: 0 } : {}) }), r)
+    sources.add(cat, () => ({ key: cat, label: CATEGORY_LABEL[cat], category: cat, ...(cat === "agents" ? { runs: 0 } : {}) }), r)
     if (cat === "captains") {
       const key = r.projectId ?? "deleted"
       captainsByProject.add(key, () => ({ key: `captain:${key}`, label: r.projectId ? `${r.projectName ?? r.projectId} Captain` : "Deleted project's Captain", href: r.projectId ? `/projects/${r.projectId}?tab=captain` : null }), r)
-    }
-    if (cat === "schedules") {
-      const key = r.scheduleId!
-      schedules.add(key, () => ({ key: `schedule:${key}`, label: r.scheduleName ?? "Deleted schedule", detail: r.projectName, href: r.scheduleName ? `/schedules#${key}` : null, runs: 0 }), r)
     }
   }
 
@@ -222,10 +213,6 @@ export function buildUsagePeriod(input: PeriodInput): UsagePeriodReport {
   const withBoxes = (rows: UsageBreakdownRow[]) => (boxes.costUsd > 0 ? [...rows, boxRow()] : rows)
   const sourceRows = sources.list().map((row) => {
     if (row.key === "captains") return { ...row, children: captainsByProject.list() }
-    if (row.key === "schedules") {
-      const children = schedules.list()
-      return { ...row, detail: `${children.length} ${children.length === 1 ? "schedule" : "schedules"} · ${row.runs ?? 0} runs`, children }
-    }
     if (row.key === "agents") return { ...row, detail: `${row.runs ?? 0} ${row.runs === 1 ? "task" : "tasks"}` }
     return row
   })
@@ -252,7 +239,7 @@ export function buildUsagePeriod(input: PeriodInput): UsagePeriodReport {
 }
 
 function zeroCosts(): Record<UsageCategory, number> {
-  return { coordinator: 0, captains: 0, agents: 0, schedules: 0, boxes: 0 }
+  return { coordinator: 0, captains: 0, agents: 0, boxes: 0 }
 }
 
 function zeroClaude(): ClaudeUsageTotals {

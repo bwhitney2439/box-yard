@@ -5,13 +5,12 @@ import { QueryObserver, notifyManager, useQueryClient, type QueryClient } from "
 import { api } from "./api"
 import { keys } from "./queries"
 import { buildEntityIndex, refForHref, type EntityIndex } from "./linkify"
-import type { Artifact, BoxInfo, Project, Schedule, Task, TaskStatus } from "../../../shared/types"
+import type { Artifact, BoxInfo, Project, Task, TaskStatus } from "../../../shared/types"
 
 type Entity = { id: string }
 const sources = [
   { key: keys.tasks, url: "/api/tasks", sig: (t: Entity) => `${t.id}\t${(t as Task).title}` },
   { key: keys.projects, url: "/api/projects", sig: (p: Entity) => `${p.id}\t${(p as Project).name}\t${(p as Project).repo ?? ""}` },
-  { key: keys.schedules, url: "/api/schedules", sig: (s: Entity) => `${s.id}\t${(s as Schedule).name}` },
   { key: keys.artifacts, url: "/api/artifacts", sig: (a: Entity) => `${a.id}\t${(a as Artifact).url}` },
   { key: keys.boxes, url: "/api/boxes", sig: (b: Entity) => b.id },
 ] as const
@@ -25,11 +24,10 @@ function signature(i: number, list: Entity[] | undefined): string {
 }
 
 function cached(qc: QueryClient) {
-  const [tasks, projects, schedules, artifacts, boxes] = sources.map((s) => qc.getQueryData<Entity[]>(s.key))
-  return { tasks, projects, schedules, artifacts, boxes } as {
+  const [tasks, projects, artifacts, boxes] = sources.map((s) => qc.getQueryData<Entity[]>(s.key))
+  return { tasks, projects, artifacts, boxes } as {
     tasks?: Task[]
     projects?: Project[]
-    schedules?: Schedule[]
     artifacts?: Artifact[]
     boxes?: BoxInfo[]
   }

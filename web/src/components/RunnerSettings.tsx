@@ -3,7 +3,8 @@
 // to drill into. Leaf IDs remain stable for links and draft ownership.
 import { useState, type ReactNode } from "react"
 import { Check, ChevronRight } from "lucide-react"
-import { RUNNER_SECTIONS, type SettingsSection } from "../lib/settingsNav"
+import { RUNNER_SECTIONS, sectionAdded, type SettingsSection } from "../lib/settingsNav"
+import { defaultProviderAdded, enabledGpuClouds } from "../../../shared/plugins"
 import { machinesSummary } from "../lib/machines"
 import { useDaytona, useDocker, useMachines, useRunPod, useSetup, useVast } from "../lib/queries"
 import { useSettingsSearching } from "../lib/settingsSearch"
@@ -64,13 +65,18 @@ export function RunnerSettings({ fid, onSection, dirtySections, active, settings
   const saved = s && (s.runner.provider ?? s.runner.choice ?? "box")
   const defaultSection = saved ? PROVIDER_SECTION[saved] : null
   const gpuDefault = settings?.s.gpuProvider
+  // Only the providers the owner added (Settings › Plugins).
+  const providers = DEFAULT_PROVIDERS.filter((p) => defaultProviderAdded(s?.plugins, p))
+  const sections = RUNNER_SECTIONS.filter((sec) => sectionAdded(sec.key, s?.plugins))
+  const clouds = enabledGpuClouds(s?.plugins)
   return <Panel section="runners">
-    {!s ? <Loading count={1} label="Loading where agents run" /> : <Providers status={s} fid={fid} onSection={onSection} settings={settings} note={(p) => status(PROVIDER_SECTION[p]) ?? <Loading kind="line" label="Checking" />} />}
-    {!settings ? <Loading count={1} label="Loading the Default GPU cloud" /> : <GpuCloudRow fid={fid} settings={settings} active={active} status={status} />}
-    {!searching && <nav className="mt-6 space-y-2" aria-label="Runner providers">
+    {s && !sections.length && <p className="mb-4 text-xs leading-relaxed text-zinc-400" data-testid="no-providers">No box provider is added yet. Add one in <SettingsLink section="plugins">Settings › Plugins</SettingsLink>.</p>}
+    {!s ? <Loading count={1} label="Loading where agents run" /> : providers.length > 0 && <Providers status={s} fid={fid} onSection={onSection} settings={settings} choices={providers} note={(p) => status(PROVIDER_SECTION[p]) ?? <Loading kind="line" label="Checking" />} />}
+    {!settings ? <Loading count={1} label="Loading the Default GPU cloud" /> : clouds.length > 0 && <GpuCloudRow fid={fid} settings={settings} active={active} status={status} clouds={clouds} />}
+    {!searching && sections.length > 0 && <nav className="mt-6 space-y-2" aria-label="Runner providers">
       <h4 className="pb-1 text-xs font-semibold text-zinc-400">Each provider's settings</h4>
-      {RUNNER_SECTIONS.map((sec, i) => <div key={sec.key}>
-        {sec.group && sec.group !== RUNNER_SECTIONS[i - 1]?.group && <h4 className="pt-3 pb-2 text-xs font-semibold text-zinc-400">{sec.group}</h4>}
+      {sections.map((sec, i) => <div key={sec.key}>
+        {sec.group && sec.group !== sections[i - 1]?.group && <h4 className="pt-3 pb-2 text-xs font-semibold text-zinc-400">{sec.group}</h4>}
         <button type="button" data-runner-section={sec.key} onClick={() => onSection(sec.key)} className={`flex min-h-11 w-full items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/60 p-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-yard-400 ${sec.group ? "pl-6" : ""}`}>
           <span className="min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-zinc-100">
@@ -89,20 +95,21 @@ export function RunnerSettings({ fid, onSection, dirtySections, active, settings
 }
 
 /** "New projects run on", then the size block of the provider picked there (kept mounted once shown, so its draft stays). */
-function Providers({ status, fid, onSection, settings, note }: {
+function Providers({ status, fid, onSection, settings, note, choices }: {
   status: SetupStatus
   fid: (k: string) => string
   onSection: (s: SettingsSection) => void
   settings: PlainSettings | null
   note: (p: DefaultProvider) => ReactNode
+  choices: readonly DefaultProvider[]
 }) {
   const { current } = useRunnerDraft(status, "runners")
-  const provider = current ?? "box"
+  const provider = current && choices.includes(current) ? current : choices[0]!
   const [shown, setShown] = useState<DefaultProvider[]>([provider])
   if (!shown.includes(provider)) setShown([...shown, provider])
   return <>
     <Row id={fid("runner")} wide label="New projects run on" help="Pick a provider, then its size below. Existing projects keep their own Runs on choice (Project › Settings › Boxes). Save applies it.">
-      <RunnerChoice status={status} compact section="runners" choices={DEFAULT_PROVIDERS} note={note} />
+      <RunnerChoice status={status} compact section="runners" choices={choices} note={note} />
     </Row>
     {shown.map((p) => <div key={p} hidden={p !== provider} data-provider-size={p}>
       <ProviderSize provider={p} fid={fid} onSection={onSection} settings={settings} />
@@ -142,8 +149,8 @@ function ProviderSize({ provider, fid, onSection, settings }: {
 }
 
 /** The Default GPU cloud (Settings.gpuProvider, a plain field), then that cloud's GPUs with the "@" pick for each. */
-function GpuCloudRow({ fid, settings, active, status }: { fid: (k: string) => string; settings: PlainSettings; active: boolean; status: (s: SettingsSection) => string | null }) {
-  const cloud = settings.s.gpuProvider
+function GpuCloudRow({ fid, settings, active, status, clouds }: { fid: (k: string) => string; settings: PlainSettings; active: boolean; status: (s: SettingsSection) => string | null; clouds: readonly GpuProvider[] }) {
+  const cloud = clouds.includes(settings.s.gpuProvider) ? settings.s.gpuProvider : clouds[0]!
   const runpod = useRunPod({ enabled: active && cloud === "runpod" })
   const vast = useVast({ enabled: active && cloud === "vast" })
   const daytona = useDaytona({ enabled: active && cloud === "daytona" })
@@ -158,7 +165,7 @@ function GpuCloudRow({ fid, settings, active, status }: { fid: (k: string) => st
       {...settings.row("gpuProvider")}
     >
       <div role="radiogroup" aria-label="Default GPU cloud" className="@container grid gap-2 @lg:grid-cols-3">
-        {GPU_PROVIDERS.map((p, i) => {
+        {clouds.map((p, i) => {
           const on = p === cloud
           return (
             <button

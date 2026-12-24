@@ -1,7 +1,7 @@
 // The columns on a desktop (OverlayHost): the chat, then the panels beside it (lib/panelStack.ts). Anything opened
 // (a sidebar row, search, a link, a crumb, a strip) shows just itself and whatever is pinned (arrangement): the
 // unpinned panels close, and so does the chat, unless it's pinned or it's what was opened. Anything can be pinned: the
-// Coordinator, a Captain, a task, a sub-task, a schedule. What shows is laid out in the tree's order (orderRefs): the
+// Coordinator, a Captain, a task, a sub-task. What shows is laid out in the tree's order (orderRefs): the
 // Coordinator, a Captain, its tasks, their sub-tasks, and pin order among the rest, the item opened in its place in it.
 // The first one is the chat when it's the Coordinator or a Captain; otherwise the chat hides and the panels take its
 // room, the rightmost filling it. A hidden chat stays hidden as tasks open, until a chat is picked (the sidebar, a
@@ -84,7 +84,7 @@ export function keepPinsShown(shown: readonly string[]) {
 
 // ---------------------------------------------------------------- the tree's order
 
-/** The level above `ref`: a sub-task's task, a task's Captain, a Captain's (or a schedule's) Coordinator. Null: the top, or a task not loaded. */
+/** The level above `ref`: a sub-task's task, a task's Captain, a Captain's Coordinator. Null: the top, or a task not loaded. */
 export function refParent(ref: string): string | null {
   if (ref === COORDINATOR_REF) return null
   const view = viewOf(ref)
@@ -175,7 +175,7 @@ export function placeRefs(panels: readonly string[], ref: string, pinned: (ref: 
   return [...panels, ref]
 }
 
-/** The URL that opens `href`'s view (one task, Captain or schedule, from anywhere) among the panels open at `current`. */
+/** The URL that opens `href`'s view (one task or Captain, from anywhere) among the panels open at `current`. */
 export function placedHref(current: string, href: string): string {
   const view = overlayAt(href)
   return view ? panelsHref(href, placeRefs(panelsAt(current), refOf(view))) : href

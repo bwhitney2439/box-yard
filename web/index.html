@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#09090b" />
+    <meta name="theme-color" content="#131316" />
     <script id="theme-init">
       // Before styles or React: keep this resolution in sync with lib/theme.ts (theme.test.ts).
       (function () {
@@ -12,7 +12,7 @@
         var dark = preference === "dark" || (preference !== "light" && (!window.matchMedia || window.matchMedia("(prefers-color-scheme: dark)").matches))
         document.documentElement.classList.toggle("dark", dark)
         document.documentElement.style.colorScheme = dark ? "dark" : "light"
-        document.querySelector('meta[name="theme-color"]').setAttribute("content", dark ? "#09090b" : "#ffffff")
+        document.querySelector('meta[name="theme-color"]').setAttribute("content", dark ? "#131316" : "#ffffff")
       })()
     </script>
     <meta name="apple-mobile-web-app-capable" content="yes" />

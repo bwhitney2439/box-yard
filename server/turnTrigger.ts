@@ -11,6 +11,7 @@ import type { PrState } from "../shared/types.js"
  * A retried turn (interrupted, or cut off by sleep) keeps the trigger of the turn it retries, and Box Yard's own
  * "continue" message doesn't count against it.
  */
+/** "schedule" is historical: tasks the removed Schedules feature started still carry it. */
 export const TURN_TRIGGERS = ["cody", "coordinator", "captain", "hook", "schedule", "system", "agent"] as const
 export type TurnTrigger = (typeof TURN_TRIGGERS)[number]
 
@@ -26,8 +27,7 @@ export function inputTrigger(source: string): TurnTrigger {
 }
 
 /** The trigger of a task's first turn: whoever started the task (tasks.source). */
-export function taskTrigger(row: { source: string | null; schedule_id: string | null }): TurnTrigger {
-  if (row.schedule_id || row.source === "schedule") return "schedule"
+export function taskTrigger(row: { source: string | null }): TurnTrigger {
   return row.source ? inputTrigger(row.source) : "cody"
 }
 

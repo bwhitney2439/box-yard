@@ -84,20 +84,6 @@ Box Yard's image (`docker/`) is Debian (`node:24-bookworm`) with Node 24, git, g
 - It's built on this computer only, never pushed.
 - A project's own Dockerfile builds `boxyard-project-<id>:bx-<hash of the Dockerfile and its base>`, built again when either changes.
 
-## Checking it works
-
-`npm run test:docker` runs `test/docker-real.e2e.test.ts` on this computer's Docker. It needs Docker running but no Claude key: the agent is `scripts/fake-claude.mjs`, copied into the container. The first run builds Box Yard's image (a few minutes, about 2 GB); after that it takes about 10 seconds. It starts a throwaway Box Yard with a Docker project and runs one task that writes a file and serves it on `$PORT`. It then checks:
-
-- the image has node, git, gh, claude and Chromium;
-- the preview answers on localhost;
-- the workspace volume and credentials tmpfs are mounted, there is no Docker socket, and ports bind to 127.0.0.1 only;
-- `task.json` is on the tmpfs and holds the project's `GITHUB_TOKEN`, while `docker inspect` and the image's history don't;
-- a credential store in the container's own git config can't answer before the turn's `GITHUB_TOKEN` (F1);
-- Stop keeps the workspace and drops the tmpfs;
-- Delete removes the container and its volume, and box history reads created, stopped, started, deleted.
-
-It leaves Box Yard's image for the next run. The unit tests (`test/docker-provider.test.ts`, against `test/fake-docker.mjs`) and the mock-mode end-to-end tests (`test/docker-runner.e2e.test.ts`) run with the rest of `npm test` and don't need Docker.
-
 ## Troubleshooting
 
 | You see | Do |

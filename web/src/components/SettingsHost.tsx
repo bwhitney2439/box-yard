@@ -2,7 +2,7 @@
 // (LazyPart.tsx), so the first load doesn't ship them; open it with useOpenSettings, from here.
 import type { ReactNode } from "react"
 import { useSearchParams } from "wouter"
-import { SETTINGS_PARAM, parseSection, type SettingsSection } from "../lib/settingsNav"
+import { DEFAULT_SECTION, SETTINGS_PARAM, parseSection, type SettingsSection } from "../lib/settingsNav"
 import { LoadFailed, lazyPart } from "./LazyPart"
 import { Loading } from "./Loading"
 import { Modal } from "./Modal"
@@ -22,7 +22,7 @@ const SettingsDialog = lazyPart<DialogProps>(() => import("./SettingsDialog").th
 /** Opens the settings dialog at a section by setting `?settings=<section>` on the current page. */
 export function useOpenSettings() {
   const [, setParams] = useSearchParams()
-  return (section: SettingsSection = "orchestrator") => setParams((p) => withParam(p, SETTINGS_PARAM, section), { replace: true })
+  return (section: SettingsSection = DEFAULT_SECTION) => setParams((p) => withParam(p, SETTINGS_PARAM, section), { replace: true })
 }
 
 /** Mounted once in the app: shows the dialog while the URL has `?settings=`. */

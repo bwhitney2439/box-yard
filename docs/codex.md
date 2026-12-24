@@ -5,8 +5,8 @@ Box Yard's agents can run on OpenAI's [Codex CLI](https://developers.openai.com/
 | What | Where you pick it |
 | --- | --- |
 | The Coordinator | Settings › Coordinator › Agent |
-| Every project's Captain | Settings › Coordinator › Captains › Agent |
-| A project's task agents | Project › Settings › Agent (or Settings › Box agents › Agent for every project that doesn't pick one) |
+| Every project's Captain | Settings › Captains › Captain agent |
+| A project's task agents | Project › Settings › Agent (or Settings › Tasks and sub-tasks › Agent for every project that doesn't pick one) |
 | One task | `agent: "codex"` on `create_task` / `create_tasks`, or a `gpt-*` / `o*` model, which picks Codex on its own |
 
 Changing a project's Agent or Settings' default only changes new tasks. To switch existing work explicitly, use **Continue with another agent…** on a resting task or `continue_task {task, agent: "codex"}` (choose `claude` or `cursor` as needed). This keeps the same task and workspace; see [continuing tasks](task-continuation.md). The Coordinator and Captains switch from their next turn: their old session belongs to the other CLI, so the next turn starts a new one with a recap of the conversation, the same way as when a session goes missing.
@@ -75,19 +75,21 @@ Codex tasks also run on [SSH machines](machines.md#codex). Install the CLI as th
 
 **The Coordinator and Captains** run `codex exec` on the server with Box Yard's MCP tools over HTTP (the token comes through an env var, never the command line), a read-only sandbox, and no shell: they act through Box Yard's tools, and a shell could read Box Yard's data folder past what a status-only project allows. Images you attach are attached to the message; small text files come inline. With no file tools, a Codex Captain has no read-only clone of its repo to answer code questions from (a Claude Code Captain's `repo_clone`): it creates a task for them.
 
-**Side threads** on a Codex chat start from the chat's summary and its messages up to the highlight (Codex can't fork a session at a message), and stay read-only through their own MCP token. They run on the chat's Codex model and effort: Settings › Coordinator › Quick questions (a Claude model, e.g. Haiku) only applies to chats on Claude.
+**Side threads** on a Codex chat start from the chat's summary and its messages up to the highlight (Codex can't fork a session at a message), and stay read-only through their own MCP token. They run on the chat's Codex model and effort: Settings › Shared settings › Quick questions (a Claude model, e.g. Haiku) only applies to chats on Claude.
 
 ## What's different from Claude Code
 
 | | Claude Code | Codex |
 | --- | --- | --- |
-| Model | Settings › Model, routing, the task's model | Settings › Codex model select (task default: gpt-6.1-sol; an explicitly saved empty choice retains Codex's default). A task's or routing's model is used when it's an OpenAI one; a Claude model gives way to the Codex model |
+| Model | Settings › Model, the task's model | Settings › Codex model select (task default: gpt-6.1-sol; an explicitly saved empty choice retains Codex's default). A task's model is used when it's an OpenAI one; a Claude model gives way to the Codex model |
 | Effort | `--effort` | `model_reasoning_effort` (task default: xhigh; independent from Claude's effort). Ultra is offered only for Codex models that support it |
 | Context meter | from each API call | from the session's rollout file, at the end of each turn |
 | Subscription limits ([limits.md](limits.md)) | `rate_limit_event`, while it runs | the rollout file's `rate_limits`, at the end of each turn |
-| Compact (task) | Box Yard runs `/compact` | Codex compacts on its own; Settings › Box agents › Auto-compact sets `model_auto_compact_token_limit`. The Compact button refuses |
+| Compact (task) | Box Yard runs `/compact` | Codex compacts on its own; Settings › Tasks and sub-tasks › Auto-compact sets `model_auto_compact_token_limit`. The Compact button refuses |
 | Compact (Coordinator, Captain) | summary, then `/compact` | summary, then the next turn starts a new session from it |
 | Cost | the CLI's `total_cost_usd` | not reported (tokens are) |
+
+**Settings › Tasks and sub-tasks › Codex default model and Codex default effort** are available even when the default harness is Claude, Cursor or OpenCode. The Codex pickers use the installed CLI's model catalog. See [Codex model catalog and routing](codex-model-catalog.md).
 | Streaming replies | word by word | a message at a time |
 | Steer (a queued message into the running turn) | written to open stream-json stdin; a successful pipe write does not prove model processing | `turn/steer` scoped to the active native turn; queued → requested → accepted. Input stays locked through turn completion; ambiguous delivery is held for review, never automatically replayed. Acceptance does not prove model processing |
 

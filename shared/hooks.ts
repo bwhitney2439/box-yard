@@ -2,10 +2,12 @@
 // when a task event happens, e.g. "when a PR is ready, ask its agent to merge it". The server and the
 // web app share these rules: what each trigger and action means, how a prompt template is rendered,
 // and which events a hook's filters let through. The engine is server/hooks.ts.
+// The "time" trigger isn't a task event: it fires on a cron expression in a time zone (shared/cron.ts).
 import { DEFAULT_OWNER_NAME, withOwner } from "./owner.js"
+import { isValidTimeZone, nextRun, parseCron } from "./cron.js"
 import type { PrState, TaskStatus } from "./types.js"
 
-export const HOOK_TRIGGERS = ["task.finished", "task.pr_ready", "task.failed", "task.needs_input", "pr.merged", "schedule.run_finished"] as const
+export const HOOK_TRIGGERS = ["task.finished", "task.pr_ready", "task.failed", "task.needs_input", "pr.merged", "time"] as const
 export type HookTrigger = (typeof HOOK_TRIGGERS)[number]
 
 export const TRIGGER_INFO: Record<HookTrigger, { label: string; description: string }> = {
@@ -14,7 +16,11 @@ export const TRIGGER_INFO: Record<HookTrigger, { label: string; description: str
   "task.failed": { label: "Task failed", description: "A turn failed, or the agent couldn't start." },
   "task.needs_input": { label: "Needs input", description: "The agent asked a question (ask_user) and is waiting for the answer." },
   "pr.merged": { label: "PR merged", description: "The task's pull request was merged on GitHub." },
-  "schedule.run_finished": { label: "Schedule run finished", description: "A project schedule's run ended. Quiet no-op runs are skipped unless you include them." },
+  time: {
+    label: "Time",
+    description:
+      "On a clock: at the times a cron expression gives, in a time zone (e.g. every weekday at 09:00). Not tied to a task, so it can message the Captain or the Coordinator, or create a task; a global hook needs a project filter to do the first or the last. It skips a run while the task it created last time is still going, and catches up once (not once per missed time) after Box Yard was off.",
+  },
 }
 
 export const HOOK_ACTIONS = ["send_to_task", "message_captain", "message_coordinator", "create_task"] as const
@@ -27,18 +33,24 @@ export const ACTION_INFO: Record<HookAction, { label: string; description: strin
   create_task: { label: "Create a task", description: "Start a new task in the project with the prompt." },
 }
 
+/** Triggers that run on a task event; every trigger but "time". */
+export const isTaskTrigger = (t: HookTrigger) => t !== "time"
+
+/** Actions a time hook can take: it has no task to send to. */
+export const TIME_ACTIONS: readonly HookAction[] = ["message_captain", "message_coordinator", "create_task"]
+
 /** Who started a task, for the "started by" filter. Tasks a hook created are "hook". */
-export const HOOK_SOURCES = ["cody", "captain", "coordinator", "schedule"] as const
+export const HOOK_SOURCES = ["cody", "captain", "coordinator"] as const
 export type HookSource = (typeof HOOK_SOURCES)[number]
 export type TaskSource = HookSource | "hook"
 
-export const SOURCE_INFO: Record<HookSource, string> = { cody: DEFAULT_OWNER_NAME, captain: "Captain", coordinator: "Coordinator", schedule: "Schedule" }
+export const SOURCE_INFO: Record<HookSource, string> = { cody: DEFAULT_OWNER_NAME, captain: "Captain", coordinator: "Coordinator" }
 
 /** How the "started by" filter names a source; "cody" is the owner, by their configured name (Settings.ownerName). */
 export const sourceLabel = (s: HookSource, ownerName?: string) => (s === "cody" ? withOwner("Cody", ownerName) : SOURCE_INFO[s])
 
 export interface HookFilters {
-  /** Global hooks only: just this project's tasks. */
+  /** Global hooks only: just this project's tasks. A global time hook messages this project's Captain or creates its task here. */
   projectId?: string | null
   /** Case-insensitive regexes; when set, the task's title / prompt must match. */
   titleRegex?: string | null
@@ -51,8 +63,6 @@ export interface HookFilters {
   excludeLabels?: string[]
   /** Draft PRs are skipped unless this is on. */
   includeDrafts?: boolean
-  /** Quiet no-op schedule runs (shared/quiet.ts) are skipped unless this is on. */
-  includeQuiet?: boolean
   /**
    * task.finished only: turns that only other agents' messages started (message_agent), and that changed nothing
    * real (no new PR, merge, failure or question), are skipped unless this is on (server/turnTrigger.ts).
@@ -82,6 +92,12 @@ export interface Hook {
   /** Most times this hook fires for one task. */
   maxFiresPerTask: number
   template: HookTemplate | null
+  /** time only: a 5-field cron expression or a macro like @daily (shared/cron.ts); null for task triggers. */
+  cron: string | null
+  /** time only: the IANA time zone the cron is read in; null for task triggers. */
+  timezone: string | null
+  /** time only: when it fires next; null when it's off or isn't a time hook. */
+  nextRunAt: number | null
   /** The owner's name (Cody by default), "the Coordinator" or "the <project> Captain". */
   createdBy: string
   createdAt: number
@@ -134,6 +150,10 @@ export interface HookFields {
   maxFiresPerTask?: number
   /** Set when it came from a built-in template (pr_merge takes the Merge PR button's path). */
   template?: HookTemplate | null
+  /** time only: the cron expression. */
+  cron?: string | null
+  /** time only: its time zone; omitted: the server's (BOXYARD_TIMEZONE). */
+  timezone?: string | null
 }
 
 /** A hook as lists show it: with its newest run. */
@@ -233,8 +253,6 @@ export interface HookSubject {
   prUrl: string | null
   prState: PrState | null
   prLabels: string[]
-  /** A quiet no-op schedule run. */
-  quiet: boolean
   /** task.finished: a quiet agent wake (only other agents' messages started the turn, and nothing changed). */
   agentWake?: boolean
 }
@@ -255,8 +273,7 @@ const lower = (xs: string[] | undefined) => (xs ?? []).map((x) => x.trim().toLow
 
 /**
  * Why this hook ignores the event, or null when it should fire. Filters only narrow: an empty filter lets
- * everything through, except draft PRs, quiet runs and quiet agent wakes, which need includeDrafts / includeQuiet /
- * includeAgentWakes.
+ * everything through, except draft PRs and quiet agent wakes, which need includeDrafts / includeAgentWakes.
  */
 export function hookMismatch(hook: Pick<Hook, "enabled" | "trigger" | "projectId" | "filters">, s: HookSubject): string | null {
   const f = hook.filters
@@ -273,7 +290,6 @@ export function hookMismatch(hook: Pick<Hook, "enabled" | "trigger" | "projectId
   const skip = lower(f.excludeLabels).find((l) => labels.includes(l))
   if (skip) return `the PR is labelled ${skip}`
   if (s.prState === "draft" && !f.includeDrafts && (PR_TRIGGERS.includes(s.trigger) || want.length)) return "the PR is a draft"
-  if (s.quiet && !f.includeQuiet) return "it was a quiet no-op run"
   if (s.agentWake && s.trigger === "task.finished" && !f.includeAgentWakes) return "only another agent's message started the turn"
   return null
 }
@@ -290,17 +306,28 @@ export function normalizeFilters(f: HookFilters | null | undefined): HookFilters
   if (list(f?.labels).length) out.labels = list(f?.labels)
   if (list(f?.excludeLabels).length) out.excludeLabels = list(f?.excludeLabels)
   if (f?.includeDrafts) out.includeDrafts = true
-  if (f?.includeQuiet) out.includeQuiet = true
   if (f?.includeAgentWakes) out.includeAgentWakes = true
   return out
 }
 
 /** Problems that would make a hook never work, as sentences; [] when it's fine. */
-export function hookProblems(h: { name?: string; prompt?: string; action?: HookAction; taskTitle?: string | null; filters?: HookFilters; maxFiresPerTask?: number }): string[] {
+export function hookProblems(h: {
+  name?: string
+  prompt?: string
+  trigger?: HookTrigger
+  action?: HookAction
+  taskTitle?: string | null
+  filters?: HookFilters
+  maxFiresPerTask?: number
+  projectId?: string | null
+  cron?: string | null
+  timezone?: string | null
+}): string[] {
   const out: string[] = []
   if (h.name !== undefined && !h.name.trim()) out.push("Give the hook a name.")
   if (h.prompt !== undefined && !h.prompt.trim()) out.push("Write the prompt the hook sends.")
   if (h.action === "create_task" && !h.taskTitle?.trim()) out.push("A hook that creates tasks needs a task title.")
+  if (h.trigger === "time") out.push(...timeProblems(h))
   for (const [key, label] of [["titleRegex", "title"], ["promptRegex", "prompt"]] as const) {
     const p = h.filters?.[key]
     if (!p?.trim()) continue
@@ -311,6 +338,30 @@ export function hookProblems(h: { name?: string; prompt?: string; action?: HookA
     out.push("Fires per task must be a whole number from 1 to 50.")
   }
   return out
+}
+
+/** What keeps a time hook from running: its schedule, and an action that needs no task. */
+function timeProblems(h: { action?: HookAction; projectId?: string | null; filters?: HookFilters; cron?: string | null; timezone?: string | null }): string[] {
+  const out: string[] = []
+  const problem = cronProblem(h.cron)
+  if (problem) out.push(problem)
+  if (h.timezone && !isValidTimeZone(h.timezone)) out.push(`Unknown time zone "${h.timezone}". Use an IANA name like America/New_York.`)
+  if (h.action && !TIME_ACTIONS.includes(h.action)) out.push("A time hook has no task to send to: message the Captain or the Coordinator, or create a task.")
+  if ((h.action === "message_captain" || h.action === "create_task") && h.projectId === null && !h.filters?.projectId) {
+    out.push(`A global time hook that ${h.action === "create_task" ? "creates tasks" : "messages a Captain"} needs a project: pick one in its filters.`)
+  }
+  return out
+}
+
+/** Why a cron expression can't drive a time hook, or null when it's fine. */
+export function cronProblem(cron: string | null | undefined): string | null {
+  if (!cron?.trim()) return "A time hook needs a schedule: a cron expression like 0 9 * * 1-5."
+  try {
+    if (nextRun(parseCron(cron), Date.now(), "UTC") === null) return `The schedule "${cron}" never comes round.`
+    return null
+  } catch (err) {
+    return `The schedule isn't valid: ${(err as Error).message}.`
+  }
 }
 
 /** One line about what a hook does, for lists: "PR ready → Send to the task". */

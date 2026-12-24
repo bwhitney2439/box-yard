@@ -10,7 +10,7 @@ import type { Effort } from "../shared/types.js"
 import type { RouteLayer } from "./routing.js"
 
 /** Where a default comes from, as the line says it. */
-export type DefaultSource = "project" | "Settings" | "routing" | "built-in"
+export type DefaultSource = "project" | "Settings" | "task" | "built-in"
 
 export interface ProjectDefaults {
   /** The project's own Runs on (Project.runner): new tasks run there unless a call passes runs_on. */
@@ -30,8 +30,8 @@ export interface ProjectDefaults {
   effortYours: boolean
 }
 
-/** A routing layer as a source: the routing config's projects, defaults and fallback entries are all "routing". */
-export const layerSource = (layer: RouteLayer): DefaultSource => (layer === "settings" ? "Settings" : layer === "builtin" ? "built-in" : "routing")
+/** A routing layer as a source. */
+export const layerSource = (layer: RouteLayer): DefaultSource => (layer === "settings" ? "Settings" : layer === "builtin" ? "built-in" : "task")
 
 /** The project's Runs on as a runs_on value: "local", "box", "label:gpu" for SSH machines with a label. */
 export const runsOnLabel = (d: Pick<ProjectDefaults, "runner" | "machineLabel">): string => (d.runner === "ssh" && d.machineLabel ? `label:${d.machineLabel}` : d.runner)

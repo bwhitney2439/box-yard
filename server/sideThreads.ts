@@ -22,7 +22,13 @@
 // Codex, and only the MCP server's read-only token keeps them to the lookups.
 //
 // A thread runs on its chat's model and effort, unless Settings › Coordinator › Quick questions picks others for
-// threads on Claude chats (quickQuestionHost), e.g. Haiku.
+// threads on Claude chats (quickQuestionHost), e.g. Haiku. Each thread can pick its own harness, model and effort too
+// (its box's picker, threadHostFor), changed at any time: they apply from its next turn. A thread switched to another
+// harness than its session's can't resume it, so it starts a new one from the chat's summary and its own messages.
+//
+// A task's panel has threads of its project's Captain chat (kind "ask", anchored on the task's id): the box's Thread
+// button starts one with no quote, a highlight's Ask one with the passage. Older task threads to the Coordinator
+// (kind "task") still list there and go on working.
 //
 // An ask in a Captain's chat can be about a passage of one of its project's task transcripts instead of a chat
 // message (the selection's Ask in a task's panel): it's anchored on the task's id, starts from the Captain's newest
@@ -58,7 +64,8 @@ import { limitsOf, recordLimits } from "./loginLimits.js"
 import type { AgentCli } from "../shared/agentCli.js"
 import { withOwner } from "../shared/owner.js"
 import { parseNextSteps } from "../shared/nextSteps.js"
-import type { ChatMessage, Effort, Settings, SideThread, SideThreadKind, SideThreadMessage, Task } from "../shared/types.js"
+import { EFFORTS, type ChatMessage, type Effort, type Settings, type SideThread, type SideThreadKind, type SideThreadMessage, type Task, type ThreadPicks, type ThreadRuns } from "../shared/types.js"
+import { isClaudeModel, isOpenAiModel, type ManagerCli } from "../shared/agentCli.js"
 import { mayBeDirective, parseRouteDirective, routeMeta, routeOf, type RerouteTarget } from "../shared/threadRoutes.js"
 
 const TURN_TIMEOUT_MS = 10 * 60_000
@@ -90,8 +97,6 @@ export const THREAD_TOOLS: ReadonlySet<string> = new Set([
   "read_artifact",
   "list_notes",
   "list_note_suggestions",
-  "list_schedules",
-  "list_schedule_runs",
   "list_hooks",
   "list_hook_runs",
   "pool_status",
@@ -131,8 +136,15 @@ export interface ThreadHost {
   tools?: string
   /** The chat's deny rules (--disallowedTools): a Captain's clone takes no edits. */
   denyRules?(): string[]
-  /** The CLI the chat runs on now: a thread runs on it too. */
+  /** The CLI the chat runs on now: a thread runs on it too, unless it picked another. */
   cli(): AgentCli
+  /**
+   * A thread on another CLI than its chat's: the chat's (its session's) CLI, which a fork of the chat needs. Unset: the
+   * same as cli().
+   */
+  chatCli?: AgentCli
+  /** The chat's model setting on a CLI (a thread switched to that harness runs on it). */
+  modelFor?(cli: ManagerCli): string | null
   /** The chat's model on that CLI (null: Codex's own default). */
   model(): string | null
   effort(): string
@@ -146,8 +158,11 @@ export interface ThreadHost {
   claudeLogin(): OwnClaudeLogin | null
   /** The chat's other env vars, which its `claude` gets as they are (the Coordinator's own env vars but its Claude login). */
   extraEnv?(): Record<string, string>
-  /** The rotation's login the chat runs on now (docs/logins.md): its threads run on it too. Null: the usual login. */
-  login?(): PickedLogin | null
+  /**
+   * The rotation's login the chat runs on now (docs/logins.md): its threads run on it too. Null: the usual login.
+   * `cli`: a thread's own harness, when it isn't the chat's.
+   */
+  login?(cli?: ManagerCli): PickedLogin | null
   /** How its runs are counted in usage. */
   usage: { source: "orchestrator" | "captain"; projectId: string | null }
   /**
@@ -165,11 +180,61 @@ export interface ThreadHost {
  * Another model or effort than the chat's can't read its prompt cache, so such a thread's first turn writes it anew.
  */
 export function quickQuestionHost(host: ThreadHost, s: Pick<Settings, "quickQuestionModel" | "quickQuestionEffort">): ThreadHost {
-  if (host.cli() !== "claude" || (!s.quickQuestionModel && !s.quickQuestionEffort)) return host
-  const model = s.quickQuestionModel || host.model()
-  const effort = s.quickQuestionEffort || host.effort()
-  return { ...host, model: () => model, effort: () => effort }
+  return threadHostFor(host, s, {})
 }
+
+/** A model the CLI can't run (a Claude model on Codex, an OpenAI one on Claude Code) is left for its default. */
+const modelFits = (cli: AgentCli, model: string) => (cli === "codex" ? !isClaudeModel(model) : !isOpenAiModel(model))
+
+/**
+ * The host a thread's turn runs on: its chat's, with Settings › Quick questions (the defaults for every thread on
+ * Claude) and the thread's own picks applied. On another harness than the chat's it runs on the chat's model setting
+ * for that CLI (or Quick questions' on Claude) and that CLI's login; its session can't be a fork of the chat's.
+ */
+export function threadHostFor(host: ThreadHost, s: Pick<Settings, "quickQuestionModel" | "quickQuestionEffort">, picks: ThreadPicks): ThreadHost {
+  const chatCli = host.cli()
+  const cli: AgentCli = picks.harness ?? chatCli
+  const quick = cli === "claude"
+  const fallback = cli === chatCli ? host.model() : (host.modelFor?.(cli as ManagerCli) ?? null)
+  const model = picks.model && modelFits(cli, picks.model) ? picks.model : (quick && s.quickQuestionModel) || fallback
+  const effort = picks.effort ?? ((quick && s.quickQuestionEffort) || host.effort())
+  if (cli === chatCli && model === host.model() && effort === host.effort()) return host
+  return {
+    ...host,
+    cli: () => cli,
+    ...(cli !== chatCli ? { chatCli, login: () => host.login?.(cli as ManagerCli) ?? null } : {}),
+    model: () => model,
+    effort: () => effort,
+  }
+}
+
+/** What a thread's next turn runs on. */
+export const threadRuns = (host: ThreadHost): ThreadRuns => ({ harness: host.cli() as ManagerCli, model: host.model(), effort: host.effort() })
+
+/** A thread's picks checked: a harness threads run on, an effort level, a model id (or null for each). */
+export function checkPicks(picks: ThreadPicks): ThreadPicks {
+  const harness = picks.harness ?? null
+  if (harness !== null && harness !== "claude" && harness !== "codex") throw new BadRequestError("harness: threads run on claude or codex")
+  const effort = picks.effort ?? null
+  if (effort !== null && !(EFFORTS as readonly string[]).includes(effort)) throw new BadRequestError(`effort: one of ${EFFORTS.join(", ")}`)
+  const model = picks.model?.trim() || null
+  if (model && (model.length > 200 || /\s/.test(model))) throw new BadRequestError("model: a model id")
+  if (model && harness && !modelFits(harness, model)) throw new BadRequestError(`model: ${model} doesn't run on ${harness === "codex" ? "Codex" : "Claude Code"}`)
+  return { harness, model, effort }
+}
+
+/** A thread's messages so far, for a session that starts over without them (another harness, a lost session). */
+export function threadSoFar(messages: SideThreadMessage[], ownerName?: string): string | null {
+  const lines = messages
+    .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim())
+    .slice(-FALLBACK_MESSAGES)
+    .map((m) => `[${m.role === "user" ? withOwner("Cody", ownerName) : "You"}] ${m.content.length > FALLBACK_MESSAGE_CHARS ? `${m.content.slice(0, FALLBACK_MESSAGE_CHARS)}…` : m.content}`)
+  return lines.length ? lines.join("\n\n") : null
+}
+
+/** The question of a turn that starts a new session on a thread with messages: those first, then the new ones. */
+const carried = (question: string, history: string | null, ownerName?: string) =>
+  history ? `[This thread so far, before it moved to a new session:]\n${history}\n\n[${withOwner("Cody", ownerName)}'s new message:]\n${question}` : question
 
 /** Where a fork starts: the session line of the newest assistant message at or before the highlighted one. */
 export interface ForkPoint {
@@ -238,15 +303,17 @@ export function threadPrompt(o: {
   const own = (t: string) => withOwner(t, o.ownerName)
   return [
     own(
-      o.task
+      o.task && !o.quote.trim()
+        ? `[Box Yard side thread] Cody is asking about the task "${o.task.title}" (${o.task.id}), one of this project's, in a thread from the task's panel. The thread is separate from the main conversation: the main chat never sees it, and neither does the task's agent, which isn't interrupted. get_task reads the task as it stands: its status, PR, last reply and transcript.`
+        : o.task
         ? `[Box Yard side thread] Cody highlighted a passage in the transcript of the task "${o.task.title}" (${o.task.id}), one of this project's, and is asking about it in a side thread. The thread is separate from the main conversation: the main chat never sees it. The passage is the task's agent's output or a message to it, not something you said; get_task reads the task as it stands.`
         : "[Box Yard side thread] Cody highlighted a passage in this chat and is asking about it in a side thread. The thread is separate from the main conversation: the main chat never sees it, and it starts at the highlighted message, so nothing said after that message is part of it.",
     ),
     o.context ? `[Your session for this thread was started fresh, from your notes.]\n\n${o.context}` : null,
     o.anchorText ? `The highlighted passage is from this message:\n${quoteBlock(o.anchorText)}` : null,
-    `Highlighted:\n${quoteBlock(o.quote)}`,
+    o.quote.trim() ? `Highlighted:\n${quoteBlock(o.quote)}` : null,
     own(
-      "Answer briefly and directly. This thread is read-only: you may look things up (get_task, list_tasks, search_history, read_artifact and the other list_, get_ and read_ tools), but nothing that changes Box Yard works here (no create_task, send_to_task, schedules, settings or other changes). If Cody wants something done, say what you would do; Cody can ask for it in the main chat. No next-step block in this thread.",
+      "Answer briefly and directly. This thread is read-only: you may look things up (get_task, list_tasks, search_history, read_artifact and the other list_, get_ and read_ tools), but nothing that changes Box Yard works here (no create_task, send_to_task, hooks, settings or other changes). If Cody wants something done, say what you would do; Cody can ask for it in the main chat. No next-step block in this thread.",
     ),
     `${own("Cody")}'s question:\n${o.question}`,
   ]
@@ -274,7 +341,7 @@ export function nestedPrompt(o: { quote: string; question: string; context: stri
 }
 
 const NESTED_READ_ONLY =
-  "This thread is read-only: you may look things up (get_task, list_tasks, search_history, read_artifact and the other list_, get_ and read_ tools), but nothing that changes Box Yard works here (no create_task, send_to_task, schedules, settings or other changes). If Cody wants something done, say what you would do; Cody can ask for it in the main chat. No next-step block in this thread."
+  "This thread is read-only: you may look things up (get_task, list_tasks, search_history, read_artifact and the other list_, get_ and read_ tools), but nothing that changes Box Yard works here (no create_task, send_to_task, hooks, settings or other changes). If Cody wants something done, say what you would do; Cody can ask for it in the main chat. No next-step block in this thread."
 
 /** The thread a nested one was asked from, for a session that can't fork it: what it started on, then what was said (cut like the chat's replay). */
 export function parentTranscript(parent: Pick<SideThread, "kind" | "quote">, messages: SideThreadMessage[], ownerName?: string): string {
@@ -307,7 +374,7 @@ export function replyPrompt(o: { original: string; reply: string; context: strin
     o.rules
       ? o.rules
       : own(
-          "Answer the reply in light of that message, briefly and directly. This thread is read-only: you may look things up (get_task, list_tasks, search_history, read_artifact and the other list_, get_ and read_ tools), but nothing that changes Box Yard works here (no create_task, send_to_task, schedules, settings or other changes). If Cody wants something done, say what you would do; Cody can ask for it in the main chat. No next-step block in this thread.",
+          "Answer the reply in light of that message, briefly and directly. This thread is read-only: you may look things up (get_task, list_tasks, search_history, read_artifact and the other list_, get_ and read_ tools), but nothing that changes Box Yard works here (no create_task, send_to_task, hooks, settings or other changes). If Cody wants something done, say what you would do; Cody can ask for it in the main chat. No next-step block in this thread.",
         ),
     `${own("Cody")}'s reply:\n${o.reply}`,
   ]
@@ -329,7 +396,7 @@ export function routeRules(o: { task: { id: string; title: string } | null; owne
       ? `- An instruction or feedback for the agent working on the task "${o.task.title}" (${o.task.id}): what to change, fix or try, an answer to its question, a go-ahead. Reply with only [[route:agent]]. ${own("Box Yard sends Cody's words to that agent unchanged.")}`
       : null,
     own(
-      "- Something only your main chat can do: start, split, stop, merge or reprioritise tasks, a message to another task, settings, schedules. Reply with only [[route:chat]]. Box Yard posts it in your main chat, where you act on it with all your tools.",
+      "- Something only your main chat can do: start, split, stop, merge or reprioritise tasks, a message to another task, settings, hooks. Reply with only [[route:chat]]. Box Yard posts it in your main chat, where you act on it with all your tools.",
     ),
     own("If you aren't sure, answer here and end with one short line offering to send it on. Cody sees where each message went and can send it the other way with one tap."),
     own(
@@ -363,7 +430,7 @@ export function chatForward(original: string, content: string): string {
 
 /** The read-only rule every thread's first prompt ends with. */
 const READ_ONLY_RULE =
-  "This thread is read-only: you may look things up (get_task, list_tasks, search_history, read_artifact and the other list_, get_ and read_ tools), but nothing that changes Box Yard works here (no create_task, send_to_task, schedules, settings or other changes). If Cody wants something done, say what you would do; Cody can ask for it in the main chat or send it to the task from its card. No next-step block in this thread."
+  "This thread is read-only: you may look things up (get_task, list_tasks, search_history, read_artifact and the other list_, get_ and read_ tools), but nothing that changes Box Yard works here (no create_task, send_to_task, hooks, settings or other changes). If Cody wants something done, say what you would do; Cody can ask for it in the main chat or send it to the task from its card. No next-step block in this thread."
 
 /** A task's updates in the chat, oldest first, one line each (cut), for a task thread's first prompt. */
 export function noticeLines(notices: ChatMessage[]): string {
@@ -432,6 +499,12 @@ interface RunResult {
   noSession: boolean
 }
 
+/** The thread's session was made on another CLI than its turn runs on now: it can't be resumed. */
+const switchedCli = (session: { cli: string | null }, host: ThreadHost) => session.cli !== null && session.cli !== host.cli()
+
+/** A fork of the chat's session at a message: only Claude Code makes one, and only of its own session. */
+const forksChat = (host: ThreadHost) => host.cli() === "claude" && (host.chatCli ?? host.cli()) === "claude"
+
 export class SideThreads {
   private readonly runs = new Map<string, RunState>()
   /** Read-only MCP tokens, one per chat ("coordinator" or a project id). */
@@ -486,7 +559,7 @@ export class SideThreads {
    * instead of a message: a passage of that task's transcript. `parentId`: an ask from inside another thread of the
    * chat, about a passage of it (nested, to any depth); it takes its parent's anchor.
    */
-  create(input: { projectId: string | null; anchorId: string; quote?: string; question: string; kind?: SideThreadKind; id?: string; messageId?: string; parentId?: string | null }): {
+  create(input: { projectId: string | null; anchorId: string; quote?: string; question: string; kind?: SideThreadKind; id?: string; messageId?: string; parentId?: string | null; picks?: ThreadPicks }): {
     thread: SideThread
     message: SideThreadMessage
   } {
@@ -494,8 +567,9 @@ export class SideThreads {
     const kind = input.kind ?? "ask"
     const question = input.question.trim()
     if (!question) throw new BadRequestError(kind === "reply" ? "question: write a reply" : "question: ask something")
-    if (input.parentId) return this.createNested({ ...input, parentId: input.parentId }, question)
-    if (kind === "task") return this.createOnCard(input, question)
+    const picks = checkPicks(input.picks ?? {})
+    if (input.parentId) return this.createNested({ ...input, parentId: input.parentId, picks }, question)
+    if (kind === "task") return this.createOnCard({ ...input, picks }, question)
     const anchor = this.store.chatUpTo(input.projectId, input.anchorId, 1)?.[0]
     const onTask = !anchor && kind === "ask" && input.projectId ? this.store.getTask(input.anchorId) : null
     if (!anchor && onTask?.projectId !== input.projectId) throw new BadRequestError(`anchorId: no message ${input.anchorId} in this chat`)
@@ -507,29 +581,30 @@ export class SideThreads {
       }
     }
     const quote = (kind === "reply" ? (anchor?.content ?? "") : (input.quote ?? "")).trim()
-    if (!quote) throw new BadRequestError(kind === "reply" ? "anchorId: that message has no text to reply to" : "quote: highlight some text to ask about")
+    // A task's thread from its box asks about the task itself: no passage.
+    if (!quote && !onTask) throw new BadRequestError(kind === "reply" ? "anchorId: that message has no text to reply to" : "quote: highlight some text to ask about")
     if (input.id && this.store.getSideThread(input.id)) throw new BadRequestError(`A side thread ${input.id} already exists`)
-    const thread = this.store.createSideThread({ id: input.id, projectId: input.projectId, anchorId: input.anchorId, kind, quote: quote.slice(0, MAX_QUOTE_CHARS), sessionId: randomUUID() })
+    const thread = this.store.createSideThread({ id: input.id, projectId: input.projectId, anchorId: input.anchorId, kind, quote: quote.slice(0, MAX_QUOTE_CHARS), sessionId: randomUUID(), picks })
     this.hub.broadcast({ type: "thread", thread: this.decorate(thread) })
     const message = this.send(thread.id, question, input.messageId)
     return { thread: this.get(thread.id), message }
   }
 
   /** A thread under another one: an ask about a passage of the parent's messages. */
-  private createNested(input: { projectId: string | null; parentId: string; quote?: string; id?: string; messageId?: string }, question: string) {
+  private createNested(input: { projectId: string | null; parentId: string; quote?: string; id?: string; messageId?: string; picks: ThreadPicks }, question: string) {
     const parent = this.store.getSideThread(input.parentId)
     if (!parent || parent.projectId !== input.projectId) throw new BadRequestError(`parentId: no thread ${input.parentId} in this chat`)
     const quote = (input.quote ?? "").trim()
     if (!quote) throw new BadRequestError("quote: highlight some text to ask about")
     if (input.id && this.store.getSideThread(input.id)) throw new BadRequestError(`A side thread ${input.id} already exists`)
-    const thread = this.store.createSideThread({ id: input.id, projectId: parent.projectId, anchorId: parent.anchorId, kind: "ask", parentId: parent.id, quote: quote.slice(0, MAX_QUOTE_CHARS), sessionId: randomUUID() })
+    const thread = this.store.createSideThread({ id: input.id, projectId: parent.projectId, anchorId: parent.anchorId, kind: "ask", parentId: parent.id, quote: quote.slice(0, MAX_QUOTE_CHARS), sessionId: randomUUID(), picks: input.picks })
     this.hub.broadcast({ type: "thread", thread: this.decorate(thread) })
     const message = this.send(thread.id, question, input.messageId)
     return { thread: this.get(thread.id), message }
   }
 
   /** A task card's thread: its first question, or the next one in the thread it has. */
-  private createOnCard(input: { projectId: string | null; anchorId: string; id?: string; messageId?: string }, question: string) {
+  private createOnCard(input: { projectId: string | null; anchorId: string; id?: string; messageId?: string; picks: ThreadPicks }, question: string) {
     if (input.projectId) throw new BadRequestError("kind: only the Coordinator chat has task cards")
     const task = this.store.getTask(input.anchorId)
     if (!task) throw new BadRequestError(`anchorId: no task ${input.anchorId}`)
@@ -539,7 +614,7 @@ export class SideThreads {
       return { thread: this.get(existing.id), message }
     }
     if (input.id && this.store.getSideThread(input.id)) throw new BadRequestError(`A side thread ${input.id} already exists`)
-    const thread = this.store.createSideThread({ id: input.id, projectId: null, anchorId: input.anchorId, kind: "task", quote: task.title.slice(0, MAX_QUOTE_CHARS), sessionId: randomUUID() })
+    const thread = this.store.createSideThread({ id: input.id, projectId: null, anchorId: input.anchorId, kind: "task", quote: task.title.slice(0, MAX_QUOTE_CHARS), sessionId: randomUUID(), picks: input.picks })
     this.hub.broadcast({ type: "thread", thread: this.decorate(thread) })
     const message = this.send(thread.id, question, input.messageId)
     return { thread: this.get(thread.id), message }
@@ -557,6 +632,20 @@ export class SideThreads {
     this.state(thread.id).pending = true
     void this.drain(thread.id)
     return message
+  }
+
+  /** A thread's own harness, model and effort (null: its chat's). They apply from its next turn. */
+  configure(id: string, picks: ThreadPicks): SideThread {
+    this.get(id)
+    this.store.setSideThreadPicks(id, checkPicks(picks))
+    this.publish(id)
+    return this.get(id)
+  }
+
+  /** What a new thread on a chat runs on, before any pick: its chat's, with Settings › Quick questions. */
+  defaults(projectId: string | null): ThreadRuns {
+    this.checkChat(projectId)
+    return threadRuns(threadHostFor(this.hostFor(projectId), this.settings.get(), {}))
   }
 
   /** Resolve a thread (it folds away under its message, still reachable there), or reopen it. */
@@ -609,7 +698,18 @@ export class SideThreads {
   }
 
   private decorate(t: SideThread): SideThread {
-    return { ...t, busy: Boolean(this.runs.get(t.id)?.running), taskId: t.kind === "reply" ? this.store.chatMessageTaskId(t.projectId, t.anchorId) : null }
+    let runs: ThreadRuns | undefined
+    try {
+      runs = threadRuns(this.hostOf(t))
+    } catch {
+      // Its chat is gone (a project deleted under it): nothing runs it.
+    }
+    return { ...t, busy: Boolean(this.runs.get(t.id)?.running), taskId: t.kind === "reply" ? this.store.chatMessageTaskId(t.projectId, t.anchorId) : null, ...(runs ? { runs } : {}) }
+  }
+
+  /** The host a thread's turn runs on: its chat's, with Quick questions and its own picks. */
+  private hostOf(t: Pick<SideThread, "projectId" | "harness" | "model" | "effort">): ThreadHost {
+    return threadHostFor(this.hostFor(t.projectId), this.settings.get(), { harness: t.harness, model: t.model, effort: t.effort })
   }
 
   private state(id: string): RunState {
@@ -673,18 +773,21 @@ export class SideThreads {
     if (!asks.length) return
     const question = asks.map((m) => m.content).join("\n\n")
     const settings = this.settings.get()
-    const host = quickQuestionHost(this.hostFor(thread.projectId), settings)
+    const host = this.hostOf(thread)
     const session = this.store.sideThreadSession(id)!
     const owner = settings.ownerName
+    // What was said before these, for a session that starts over without it.
+    const before = list.slice(0, Math.max(0, list.findIndex((m) => m.id === asks[0]!.id)))
+    const history = session.started ? threadSoFar(before, owner) : null
 
-    if (thread.kind === "task") return this.taskTurn(id, r, thread, host, question, session, owner)
+    if (thread.kind === "task") return this.taskTurn(id, r, thread, host, question, session, owner, history)
     // A reply thread routes what Cody sends (or, for what Cody sent back, just answers it).
     const taskId = thread.kind === "reply" && this.router ? this.store.chatMessageTaskId(thread.projectId, thread.anchorId) : null
     const task = taskId ? this.store.getTask(taskId) : null
     const routing = thread.kind === "reply" && this.router ? (forced ? "answer" : "route") : null
     const rules = routing === "route" ? routeRules({ task: task ? { id: task.id, title: task.title } : null, ownerName: owner }) : routing === "answer" ? answerHere(owner) : null
     r.directive = null
-    const result = await this.answer(id, r, thread, host, question, session, owner, rules)
+    const result = await this.answer(id, r, thread, host, question, session, owner, rules, history)
     if (!result) return
     this.finish(id, result)
     if (routing) await this.settle(id, r, asks, result, routing, task?.id ?? null)
@@ -697,26 +800,31 @@ export class SideThreads {
     thread: SideThread,
     host: ThreadHost,
     question: string,
-    session: { sessionId: string; started: boolean },
+    session: { sessionId: string; started: boolean; cli: string | null },
     owner: string | undefined,
     rules: string | null,
+    /** The thread so far, for a new session that can't resume its own (null: the first turn). */
+    history: string | null,
   ): Promise<RunResult | null> {
     const routes = rules !== null
     const gone = () => this.stopped || !this.store.getSideThread(id)
-    if (session.started) {
+    // Switched to another harness: its session is the other CLI's, so it starts over with what was said.
+    if (session.started && !switchedCli(session, host)) {
       const prompt = rules ? routedTurnPrompt({ reply: question, rules, ownerName: owner }) : question
       const result = await this.run(id, r, host, prompt, ["--resume", session.sessionId], session.sessionId, true, undefined, routes)
       // Its session is gone, or belongs to the CLI the chat ran on before: start over from the summary.
       if (result.ok || !MISSING_SESSION.test(result.error) || gone()) return gone() ? null : result
     }
 
+    question = carried(question, history, owner)
     // Asked from inside another thread: it starts from that thread, not from the chat.
     const parent = thread.parentId ? this.store.getSideThread(thread.parentId) : null
     if (parent) {
       const from = this.store.sideThreadSession(parent.id)
       const nested = (context: string | null) => nestedPrompt({ quote: thread.quote, question, context, ownerName: owner })
-      // The parent's session as it stands (never while a turn of its own is writing it). Codex can't fork one.
-      if (from?.started && host.cli() === "claude" && !this.runs.get(parent.id)?.running) {
+      // The parent's session as it stands (never while a turn of its own is writing it). Codex can't fork one, nor
+      // another CLI's.
+      if (from?.started && host.cli() === "claude" && (from.cli ?? "claude") === "claude" && !this.runs.get(parent.id)?.running) {
         const args = ["--resume", from.sessionId, "--fork-session", "--session-id", session.sessionId]
         const result = await this.run(id, r, host, nested(null), args, session.sessionId, true, "fork", routes)
         if (result.ok || !result.noSession || gone()) return gone() ? null : result
@@ -734,8 +842,8 @@ export class SideThreads {
     const upTo: ChatMessage[] = inChat ?? (task && thread.projectId ? this.store.listCaptainMessages(thread.projectId, 400) : [])
     const main = host.session()
     const compactions = this.compactionsFor(host)
-    // Codex can't fork a session at a message: a thread on a Codex chat always starts from the summary.
-    const fork = main.started && host.cli() === "claude" ? forkPoint(upTo, main.id, compactions.at(-1)?.at ?? null) : null
+    // Codex can't fork a session at a message: a thread on a Codex chat (or on Codex) always starts from the summary.
+    const fork = main.started && forksChat(host) ? forkPoint(upTo, main.id, compactions.at(-1)?.at ?? null) : null
     const anchor = task ? undefined : upTo.at(-1)
     // A reply thread quotes the whole message it replies to; an ask, the highlight (and the message, unless the fork ends on it).
     const first = (context: string | null, withAnchor: boolean) =>
@@ -863,8 +971,9 @@ export class SideThreads {
     thread: SideThread,
     host: ThreadHost,
     question: string,
-    session: { sessionId: string; started: boolean },
+    session: { sessionId: string; started: boolean; cli: string | null },
     owner: string | undefined,
+    history: string | null,
   ) {
     // An old batch card's thread (`batch:<id>`) has no task: like a deleted one's, it can't go on.
     const task = this.store.getTask(thread.anchorId)
@@ -878,18 +987,19 @@ export class SideThreads {
     const changed = key !== r.taskKey
     r.taskKey = key
 
-    if (session.started) {
+    if (session.started && !switchedCli(session, host)) {
       const prompt = changed ? `[The task now:]\n${state}\n\n${question}` : question
       const result = await this.run(id, r, host, prompt, ["--resume", session.sessionId], session.sessionId, true)
       // Its session is gone, or belongs to the CLI the chat ran on before: start over from the summary.
       if (result.ok || !MISSING_SESSION.test(result.error) || this.stopped || !this.store.getSideThread(id)) return this.finish(id, result)
     }
 
+    question = carried(question, history, owner)
     const recent = this.store.listChat(400)
     const main = host.session()
     const compactions = this.compactionsFor(host)
-    // Codex can't fork a session at a message: a thread on a Codex chat always starts from the summary.
-    const fork = main.started && host.cli() === "claude" ? forkPoint(recent, main.id, compactions.at(-1)?.at ?? null) : null
+    // Codex can't fork a session at a message: a thread on a Codex chat (or on Codex) always starts from the summary.
+    const fork = main.started && forksChat(host) ? forkPoint(recent, main.id, compactions.at(-1)?.at ?? null) : null
     const notices = host.statusOnly?.(task.projectId) ? "" : noticeLines(this.store.taskNotices([task.id], TASK_NOTICES))
     const first = (context: string | null) => taskThreadPrompt({ title: task.title, state, notices, question, context, ownerName: owner })
     if (fork) {
@@ -1092,7 +1202,7 @@ export class SideThreads {
         if (msg.type === "system" && msg.subtype === "init") {
           sawInit = true
           // Codex names its own thread: that's the session the thread's next question resumes.
-          if (starts) this.store.startSideThread(id, starts, launch.cli === "codex" ? (seenSession ?? sessionId) : sessionId)
+          if (starts) this.store.startSideThread(id, starts, launch.cli === "codex" ? (seenSession ?? sessionId) : sessionId, launch.cli)
           return
         }
         if (msg.type === "assistant" && Array.isArray(msg.message?.content)) {
@@ -1159,6 +1269,7 @@ export class SideThreads {
             source: host.usage.source,
             runKind: "thread",
             projectId: host.usage.projectId,
+            threadId: id,
             sessionId: seenSession ?? sessionId,
             model: resultModel ?? host.model() ?? "codex",
             startedAt,

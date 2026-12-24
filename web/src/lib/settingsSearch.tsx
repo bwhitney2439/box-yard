@@ -1,7 +1,7 @@
 // The rendered fields are the registry: Row and SettingsField register their label, help and option
 // labels in both views. No parallel list to maintain, and input/textarea values never enter the index.
 import { Children, cloneElement, isValidElement, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { settingsPath, settingsRoot, type SettingsSection } from "./settingsNav"
+import { settingsGroup, settingsPath, settingsRoot, type SettingsSection } from "./settingsNav"
 
 export interface SearchableSetting {
   id: string
@@ -14,7 +14,7 @@ export interface SearchableSetting {
 
 export const searchWords = (query: string) => [...new Set(query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean))]
 export function matchesSetting(field: SearchableSetting, words: string[]) {
-  const category = settingsPath(field.category).join(" ")
+  const category = `${settingsGroup(field.category)} ${settingsPath(field.category).join(" ")}`
   const text = `${category} ${field.label} ${field.keywords} ${field.text} ${field.options.join(" ")}`.toLocaleLowerCase()
   return words.every((word) => text.includes(word))
 }
@@ -23,7 +23,7 @@ export function matchesSetting(field: SearchableSetting, words: string[]) {
 function aliases(label: string, category: SettingsSection) {
   return [
     settingsRoot(category) === "runners" ? "runner provider where" : "",
-    category === "agents" ? "runner where workers" : "",
+    category === "agents" ? "runner where workers box agents" : "",
     category === "voice" ? "speak speech audio tts" : "",
     /signing|signed|signature/i.test(label) ? "gpg signing signature ssh commits" : "",
     /where agents run|locally/i.test(label) ? "runner where local computer" : "",

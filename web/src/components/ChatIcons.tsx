@@ -63,12 +63,8 @@ export function ComposerIcon({ kind, label, color, projectId }: { kind: ChatKind
   )
 }
 
-/**
- * A task's box: the task icon, or the sub-task icon for one a task started, in its project's colour. With `captain` (its
- * name), the box sends to the project's Captain instead and shows the Captain's icon.
- */
-export function TaskComposerIcon({ task, captain = null }: { task: Pick<Task, "projectId" | "parentTaskId">; captain?: string | null }) {
+/** A task's box: the task icon, or the sub-task icon for one a task started, in its project's colour. */
+export function TaskComposerIcon({ task }: { task: Pick<Task, "projectId" | "parentTaskId"> }) {
   const color = useProjectColor(task.projectId)
-  if (captain) return <ComposerIcon kind="captain" label={`Messaging the ${captain}`} color={color} projectId={task.projectId} />
   return task.parentTaskId ? <ComposerIcon kind="subtask" label="Messaging this sub-task" color={color} /> : <ComposerIcon kind="task" label="Messaging this task" color={color} />
 }

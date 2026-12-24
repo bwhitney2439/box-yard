@@ -1,11 +1,11 @@
-// Turns mentions of Box Yard entities (task, project, schedule and artifact ids, box ids, artifact paths, and
+// Turns mentions of Box Yard entities (task, project and artifact ids, box ids, artifact paths, and
 // bold task titles) in rendered markdown into in-app links, and GitHub references ("PR #406", "#12",
 // "owner/repo#5", "head 5f3a9c1e") into links to the repo the text is about. Pure, so it is unit tested.
 import type { InlineCode, Link, Nodes, Parent, PhrasingContent, Root, Strong, Text } from "mdast"
-import type { Artifact, BoxInfo, Project, Schedule, Task, TaskStatus } from "../../../shared/types"
+import type { Artifact, BoxInfo, Project, Task, TaskStatus } from "../../../shared/types"
 import { withoutFormerHome } from "../../../shared/formerHome"
 
-export type EntityKind = "task" | "project" | "schedule" | "artifact" | "box"
+export type EntityKind = "task" | "project" | "artifact" | "box"
 
 export interface EntityRef {
   kind: EntityKind
@@ -25,7 +25,7 @@ export interface EntityIndex {
   byId: Map<string, EntityRef>
   /** Task titles that exactly one task has, so a bold title can link to it. */
   byTitle: Map<string, EntityRef>
-  /** Project and schedule names (`project:<name>`, `schedule:<name>`) that only one has. Tools accept names for ids. */
+  /** Project names (`project:<name>`) that only one project has. Tools accept names for ids. */
   byName: Map<string, EntityRef>
   /** Global regex for every token worth a look: prefixed ids, known box ids and /artifacts/ paths. */
   pattern: RegExp
@@ -42,22 +42,21 @@ export interface ProjectRepo {
   names: { pattern: RegExp; distinctive: boolean }[]
 }
 
-/** The app's routes for each kind of entity. Schedules and boxes are anchors on their list pages. */
+/** The app's routes for each kind of entity. Boxes are anchors on their list page. */
 export const routes = {
   task: (id: string) => `/tasks/${id}`,
   project: (id: string) => `/projects/${id}`,
-  schedule: (id: string) => `/schedules#${id}`,
   box: (id: string) => `/boxes#${encodeURIComponent(id)}`,
 }
 
-const PREFIXED_ID = "(?:task|prj|sch|art)_[A-Za-z0-9-]{6,40}"
+const PREFIXED_ID = "(?:task|prj|art)_[A-Za-z0-9-]{6,40}"
 // A server-hosted file. Trailing punctuation is left out so "see /artifacts/art_x/a.html." works.
 const ARTIFACT_PATH = "/artifacts/[A-Za-z0-9_-]+/(?:[^\\s<>()\"'`]*[^\\s<>()\"'`.,;:!?])?"
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 export function buildEntityIndex(
-  data: { tasks?: Task[]; projects?: Project[]; schedules?: Schedule[]; artifacts?: Artifact[]; boxes?: BoxInfo[] },
+  data: { tasks?: Task[]; projects?: Project[]; artifacts?: Artifact[]; boxes?: BoxInfo[] },
   statusLabel: (s: TaskStatus) => string = (s) => s,
 ): EntityIndex {
   const byId = new Map<string, EntityRef>()
@@ -79,9 +78,6 @@ export function buildEntityIndex(
     const title = t.title.trim()
     if (title) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1)
   }
-  for (const s of data.schedules ?? []) {
-    byId.set(s.id, { kind: "schedule", id: s.id, href: routes.schedule(s.id), label: s.name, hint: `Schedule: ${s.name} · ${s.enabled ? s.cron : "paused"}` })
-  }
   for (const a of data.artifacts ?? []) {
     byId.set(a.id, { kind: "artifact", id: a.id, href: a.url, label: a.title || a.filename, hint: `Artifact: ${a.title || a.filename}` })
   }
@@ -99,7 +95,7 @@ export function buildEntityIndex(
   }
   const byName = new Map<string, EntityRef>()
   const names = new Map<string, number>()
-  const named = [...(data.projects ?? []).map((p) => ["project", p.id, p.name]), ...(data.schedules ?? []).map((s) => ["schedule", s.id, s.name])]
+  const named = (data.projects ?? []).map((p) => ["project", p.id, p.name])
   for (const [kind, , name] of named) names.set(`${kind}:${name}`, (names.get(`${kind}:${name}`) ?? 0) + 1)
   for (const [kind, id, name] of named) if (names.get(`${kind}:${name}`) === 1) byName.set(`${kind}:${name}`, byId.get(id!)!)
   // Longest box ids first so one id that prefixes another can't win early.
@@ -137,7 +133,7 @@ export function splitText(value: string, index: EntityIndex): Segment[] {
 
 /** The entity an in-app href points at, for hover hints on links the model wrote itself. */
 export function refForHref(href: string, index: EntityIndex): EntityRef | null {
-  const m = /^\/(?:(?:tasks|projects|artifacts)\/([^/?#]+)|(?:schedules|boxes)\/?(?:\?[^#]*)?#(.+))/.exec(href)
+  const m = /^\/(?:(?:tasks|projects|artifacts)\/([^/?#]+)|boxes\/?(?:\?[^#]*)?#(.+))/.exec(href)
   const home = withoutFormerHome(href) ?? href
   const params = home.startsWith("/?") ? new URLSearchParams(home.slice(2)) : null
   const id = m?.[1] ?? m?.[2] ?? params?.get("task") ?? params?.get("project") ?? params?.get("session")
@@ -318,7 +314,7 @@ export function followAppLink(e: ClickLike, href: string, navigate: (to: string)
 export type ToolMention = { text: string; ref: EntityRef | null }
 
 /**
- * What an orchestrator tool call is about, for its line in the chat: the tasks, schedules or projects in its
+ * What an orchestrator tool call is about, for its line in the chat: the tasks or projects in its
  * input (ids or names), or the entity it created (`resultId`, recorded by the server from the tool result).
  */
 export function toolMentions(tool: string, input: Record<string, unknown>, resultId: string | null, index: EntityIndex): ToolMention[] {
@@ -332,12 +328,10 @@ export function toolMentions(tool: string, input: Record<string, unknown>, resul
   const created = resultId ? index.byId.get(resultId) : undefined
   const out: (ToolMention | null)[] = []
   if (tool === "create_task") out.push(created ? { text: created.label, ref: created } : mention("task", str(input.title)))
-  else if (tool === "create_schedule") out.push(created ? { text: created.label, ref: created } : mention("schedule", str(input.name)))
   else if (tool === "create_project") out.push(created ? { text: created.label, ref: created } : mention("project", str(input.name)))
   else {
     out.push(mention("task", str(input.task)))
     if (Array.isArray(input.tasks)) for (const t of input.tasks) out.push(mention("task", str(t)))
-    out.push(mention("schedule", str(input.schedule)))
   }
   const found = out.filter((m): m is ToolMention => m !== null)
   // The project only when the call isn't about something more specific (save_note, list_tasks, update_project…).

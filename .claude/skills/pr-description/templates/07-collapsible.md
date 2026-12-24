@@ -1,7 +1,7 @@
 <!-- 07 · Collapsible — a big diff whose detail would bury the summary. Headings stay outside the
      <details> blocks so the TOC links still resolve; only the bodies fold. -->
 
-<Two sentences: what this PR is, and the one number that says how big (files, tests, a version).>
+<Two sentences: what this PR is, and the one number that says how big (files, a version).>
 
 **Contents:** [🎯 Summary](#user-content-summary) · [✨ Changes](#user-content-changes) · [📸 Screenshots](#user-content-screenshots) · [🧩 Architecture](#user-content-architecture) · [⚠️ Risk](#user-content-risk) · [🔧 Technical overview](#user-content-technical-overview) · [📝 Notes](#user-content-notes)
 
@@ -91,7 +91,7 @@ flowchart TB
 - **Mechanism.** <Three or four sentences per change.>
 - **Files.** `server/<file>.ts or web/src/<file>.tsx` — <clause>; `server/<file>.ts or web/src/<file>.tsx` — <clause>.
 - **Not done.** <The approach rejected and why.>
-- **Gate.** <`npm run typecheck`, `npm run build` and `npm run test:fast` green on committed, stable HEAD; or what did not run and why.>
+- **Gate.** <`npm run typecheck` and `npm run build` green on committed, stable HEAD; or what did not run and why.>
 
 </details>
 

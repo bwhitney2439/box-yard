@@ -6,7 +6,7 @@ import { execFile } from "node:child_process"
 import { z } from "zod"
 import { selfUrl } from "./bind.js"
 import { browserBoundary, secureBrowserCookie } from "./browserBoundary.js"
-import { configProblems, qstashEnabled, redisEnabled, tildePath, type Config } from "./config.js"
+import { configProblems, redisEnabled, tildePath, type Config } from "./config.js"
 import { openDb, type DB } from "./db.js"
 import { transcriptHistoryRoutes } from "./transcriptHistory.js"
 import { Store, BadRequestError, ConflictError, NotFoundError, taskAgentCli } from "./store.js"
@@ -28,6 +28,7 @@ import { mcpHandler } from "./mcp.js"
 import { McpHandshakes, timingReport } from "./turnTimings.js"
 import { TURN_ROLES, type TurnRole } from "../shared/turnTimings.js"
 import { MachineStats, type MachineReaders } from "./machineStats.js"
+import { ComputerOpener } from "./openOnComputer.js"
 import { ProjectNotes, MAX_NOTE_CHARS } from "./notes.js"
 import { NotesRetro, retroSuggestionIds } from "./retro.js"
 import { Auth } from "./auth.js"
@@ -42,10 +43,7 @@ import { AgentLogins } from "./agentLogins.js"
 import { CREDENTIAL_KEYS, type CredentialKey } from "../shared/setup.js"
 import { startSelfHold, startSelfSnapshots } from "./backup.js"
 import { buildInfo } from "./build.js"
-import { Scheduler } from "./scheduler.js"
 import { heavyDevRoutes, seedHeavy } from "./mockHeavy.js"
-import { QStash, verifyQStashSignature } from "./qstash.js"
-import { describeCron, nextRuns, parseCron, isValidTimeZone } from "../shared/cron.js"
 import { HookStore } from "./hookStore.js"
 import { OwnerQuestions } from "./ownerQuestions.js"
 import { ownerQuestionRoutes } from "./ownerQuestionsRoutes.js"
@@ -53,8 +51,8 @@ import { HookEngine } from "./hooks.js"
 import { HOOK_ACTIONS, HOOK_SOURCES, HOOK_TEMPLATES, HOOK_TRIGGERS } from "../shared/hooks.js"
 import { DEFAULT_OWNER_NAME } from "../shared/owner.js"
 import { NOTE_BUDGET_LIMITS } from "../shared/notes.js"
-import { DEFAULT_PROVIDERS, RUNNERS, type Runner } from "../shared/runner.js"
-import { AGENT_CLIS } from "../shared/agentCli.js"
+import { DEFAULT_PROVIDERS, RUNNERS, isDefaultProvider, type Runner } from "../shared/runner.js"
+import { AGENT_CLIS, MANAGER_CLIS, isAgentCli, type AgentCli } from "../shared/agentCli.js"
 import { harnessDefaults } from "../shared/harnessDefaults.js"
 import { hasOwnCodexLogin, serverCodexHome } from "./chatAgent.js"
 import { limitState, limitsReport } from "./loginLimits.js"
@@ -68,10 +66,8 @@ import { IdentityDetector, type DetectOptions } from "./identity/detect.js"
 import { assignChecked, detectFor, importDetected, importInput, runningTask, testRepos } from "./identity/setup.js"
 import { SecretBox } from "./identity/secretBox.js"
 import { ConnectorService } from "./connectors/service.js"
-import { ConnectorSignIns } from "./connectors/oauth.js"
-import { OAUTH_CALLBACK_PATH } from "../shared/connectors.js"
 import { isGpuBox, shortGpu } from "../shared/runpod.js"
-import { DEFAULT_GPU_PROVIDER, GPU_PROVIDERS, gpuBoxProvider, type GpuProvider } from "../shared/gpu.js"
+import { DEFAULT_GPU_PROVIDER, GPU_PROVIDERS, gpuBoxProvider, isGpuProvider, type GpuProvider } from "../shared/gpu.js"
 import { isDockerBox } from "../shared/docker.js"
 import { gpuMachinePatch } from "./runpod/settings.js"
 import { DockerService } from "./docker/service.js"
@@ -94,6 +90,8 @@ import { serverCliProblems } from "../shared/claudeCli.js"
 import { launcherChannel, SelfUpdate, type UpdateChannel } from "./selfUpdate.js"
 import { BOX_ACTORS, BOX_EVENT_TYPES, type BoxActorKind, type BoxEventType } from "../shared/boxHistory.js"
 import { CLOUD_PROVIDERS, MAX_TTS_CHARS } from "../shared/tts.js"
+import { PluginStore } from "./plugins.js"
+import { defaultProviderAdded, enabledGpuClouds, enabledHarnesses, enabledManagers, notAddedMessage, PLUGIN_IDS } from "../shared/plugins.js"
 
 const idSchema = z
   .string()
@@ -130,7 +128,6 @@ const hookFilters = z.object({
   labels: labelList,
   excludeLabels: labelList,
   includeDrafts: z.boolean().optional(),
-  includeQuiet: z.boolean().optional(),
   includeAgentWakes: z.boolean().optional(),
 })
 
@@ -159,6 +156,13 @@ const machineFields = {
   dir: z.string().trim().max(300).optional(),
   enabled: z.boolean().optional(),
 }
+
+/** A thread's own harness, model and effort (server/sideThreads.ts checkPicks says what each may be). */
+const threadPicksSchema = z.object({
+  harness: z.enum(MANAGER_CLIS).nullish(),
+  model: z.string().trim().max(200).nullish(),
+  effort: z.enum(EFFORTS).nullish(),
+})
 
 const schemas = {
   machine: z.object({ ...machineFields, test: z.boolean().optional() }).strict(),
@@ -233,6 +237,10 @@ const schemas = {
   }),
   note: z.object({ content: z.string().trim().min(1).max(MAX_NOTE_CHARS) }),
   taskPatch: z.object({ stayOpenOnMerge: z.boolean() }).strict(),
+  taskPins: z.object({
+    model: z.string().trim().min(1).max(100).nullable().optional(),
+    effort: z.enum([...EFFORTS, "ultra"]).nullable().optional(),
+  }).strict(),
   taskContinuation: z.object({
     agent: z.enum([...AGENT_CLIS, "default"]).optional(),
     model: z.string().trim().min(1).max(100).nullable().optional(),
@@ -311,24 +319,15 @@ const schemas = {
     quote: z.string().trim().max(MAX_QUOTE_CHARS).optional(),
     question: z.string().trim().min(1).max(MAX_QUESTION_CHARS),
     messageId: idSchema,
+    /** Its own harness, model and effort; left out or null: its chat's (and Settings › Quick questions). */
+    picks: threadPicksSchema.optional(),
   }),
+  /** A thread's harness, model and effort (null: its chat's). */
+  sideThreadPicks: threadPicksSchema,
   sideThreadMessage: z.object({ id: idSchema, content: z.string().trim().min(1).max(MAX_QUESTION_CHARS) }),
   sideThreadResolve: z.object({ resolved: z.boolean().default(true) }),
   sideThreadRoute: z.object({ to: z.enum(["thread", "agent", "chat"]) }),
   login: z.object({ password: z.string() }),
-  schedule: z.object({
-    id: idSchema,
-    target: z.enum(["project", "orchestrator"]).optional(),
-    projectId: z.string().min(1).nullish(),
-    runsOn: z.enum(RUNNERS).nullish(),
-    name: z.string().trim().min(1).max(120),
-    cron: z.string().trim().min(1).max(200),
-    timezone: z.string().max(100).optional(),
-    prompt: z.string().trim().min(1).max(50_000),
-    enabled: z.boolean().optional(),
-    catchUp: z.enum(["once", "skip"]).optional(),
-    allowOverlap: z.boolean().optional(),
-  }),
   hook: z.object({
     projectId: z.string().min(1).nullable(),
     name: z.string().trim().min(1).max(120),
@@ -341,6 +340,8 @@ const schemas = {
     allowSelfTrigger: z.boolean().optional(),
     maxFiresPerTask: z.number().int().min(1).max(50).optional(),
     template: z.enum(HOOK_TEMPLATES).nullish(),
+    cron: z.string().trim().max(200).nullish(),
+    timezone: z.string().trim().max(100).nullish(),
   }),
   hookPatch: z.object({
     name: z.string().trim().min(1).max(120).optional(),
@@ -352,21 +353,13 @@ const schemas = {
     enabled: z.boolean().optional(),
     allowSelfTrigger: z.boolean().optional(),
     maxFiresPerTask: z.number().int().min(1).max(50).optional(),
+    cron: z.string().trim().max(200).nullish(),
+    timezone: z.string().trim().max(100).nullish(),
   }),
   hookTemplate: z.object({
     projectId: z.string().min(1).nullable(),
     template: z.string().min(1),
     enabled: z.boolean().optional(),
-  }),
-  schedulePatch: z.object({
-    runsOn: z.enum(RUNNERS).nullish(),
-    name: z.string().trim().min(1).max(120).optional(),
-    cron: z.string().trim().min(1).max(200).optional(),
-    timezone: z.string().max(100).optional(),
-    prompt: z.string().trim().min(1).max(50_000).optional(),
-    enabled: z.boolean().optional(),
-    catchUp: z.enum(["once", "skip"]).optional(),
-    allowOverlap: z.boolean().optional(),
   }),
 }
 
@@ -404,7 +397,6 @@ export interface BoxYard {
   orchestrator: Orchestrator
   captains: CaptainManager
   threads: SideThreads
-  scheduler: Scheduler
   settings: SettingsStore
   /** The Coordinator's get_settings / update_settings, on the Settings UI's save paths. */
   settingsTools: SettingsTools
@@ -425,7 +417,7 @@ export interface BoxYard {
   machineActions: MachineActions
   /** Settings › Identities: the GitHub account, author and Claude login each project's agents use (docs/identities.md). */
   identities: Identities
-  /** Settings › Connectors: external MCP servers some sessions get (docs/connectors.md). */
+  /** Settings › MCP servers: external MCP servers some sessions get (docs/connectors.md). */
   connectors: ConnectorService
   /** Settings › Credentials › More Claude / Codex logins and their rotation (docs/logins.md). */
   logins: AgentLogins
@@ -459,19 +451,19 @@ export function createBoxYard(
     /** Tests: stand-ins for the SSH machines' transport (a fake ssh), this computer's ~/.ssh and SSH agent. */
     machines?: Pick<MachineServiceDeps, "transport" | "keys" | "sshBin" | "mock">
     webDir?: string
-    qstash?: QStash | null
     now?: () => number
     github?: TaskManagerDeps["github"]
+    codexModelProbe?: TaskManagerDeps["codexModelProbe"]
     /** Stand-ins for ElevenLabs' HTTP API and OpenAI's Realtime socket (tests). */
     tts?: Pick<TtsOptions, "fetch" | "WebSocket" | "timeoutMs" | "voicesTtlMs">
     /** Stand-ins for the services the setup Test buttons call (tests). GitHub's comes from `github.fetch`. */
     setup?: Pick<SetupDeps, "listBoxes" | "fetch" | "anthropicBaseUrl" | "timeoutMs" | "localCheck">
     /** A made-up home folder and PATH for identity detection to read instead of this computer's (tests, mock screenshots). */
     detect?: Pick<DetectOptions, "home" | "env">
-    /** Stands in for fetch in connectors' OAuth requests (tests). */
-    connectorFetch?: typeof globalThis.fetch
     /** A made-up computer for machine_stats to read instead of this one (tests). */
     machine?: MachineReaders
+    /** Stands in for open_on_computer's opener (tests: a fake spawn, never the real `open`). */
+    opener?: ComputerOpener
     /** Stands in for the npx launcher's IPC channel (tests); null for none. Default: this process's, when it has one. */
     updateChannel?: UpdateChannel | null
   } = {},
@@ -499,6 +491,8 @@ export function createBoxYard(
   const identityDetector = new IdentityDetector({ ...opts.detect, github: opts.github?.fetch })
   /** This computer's memory, swap and load for machine_stats, sampled once a minute from start(). */
   const machine = new MachineStats(opts.machine)
+  /** open_on_computer: macOS `open` (or xdg-open) for what Cody asks to see on this computer. */
+  const opener = opts.opener ?? new ComputerOpener()
   /** The Coordinator's own env vars (Settings › Coordinator › Env vars): names out, values only ever in. */
   const coordinatorEnv = new CoordinatorEnv(store)
   /** Every credential value in effect: no transcript keeps one, and no error shows one. */
@@ -523,7 +517,7 @@ export function createBoxYard(
   // The limits runs report (server/loginLimits.ts): a login at its limit sits out until its window resets.
   logins.setLimitSource((id) => limitState(store, id))
   store.transcriptSecrets = secretValues
-  // External MCP connectors (docs/connectors.md). Their secrets go in through Settings only, and out only into a session's
+  // MCP servers (docs/connectors.md). Their secrets go in through Settings only, and out only into a session's
   // connection; a Coordinator connector never reaches a status-only project (Connectors.reaches).
   const connectors = new ConnectorService({
     db,
@@ -531,10 +525,7 @@ export function createBoxYard(
     statusOnly: (projectId) => identities.statusOnly(projectId),
     projectExists: (projectId) => Boolean(store.getProject(projectId)),
     projectName: (projectId) => store.getProject(projectId)?.name ?? null,
-    port: c.port,
-    publicUrl: c.publicUrl || undefined,
     redact: (text) => redact(text, secretValues()),
-    fetch: opts.connectorFetch,
   })
   /** A project's identity has to allow where it runs (Identity.runners). */
   const requireIdentityRunner = (identityId: string, runner: Runner) => {
@@ -613,7 +604,10 @@ export function createBoxYard(
     return pod ? { podId: pod.id, gpu: pod.gpu?.id ? shortGpu(pod.gpu.id) : null } : null
   }
   const provider = new LocalRunnerRouter(opts.provider ?? makeProvider(c, settings.credentials), opts.localRunner ?? localRunner(c), gpu.provider, docker.provider, vast.provider, machines.provider, daytona.provider)
+  // The harnesses and runners the owner added (server/plugins.ts): nothing else is shown or runs.
+  const plugins = new PluginStore(store)
   const setup = new Setup({
+    plugins,
     c,
     store,
     credentials: settings.credentials,
@@ -626,6 +620,16 @@ export function createBoxYard(
     ...opts.setup,
   })
   if (freshInstall && c.defaultRunner) setup.firstStart(c.defaultRunner)
+  const carried = plugins.carryOver(freshInstall, {
+    harnesses: () => {
+      const s = settings.get()
+      return [s.agentCli, s.orchestratorCli, s.captainCli]
+    },
+    gpuDefault: () => settings.get().gpuProvider,
+    defaultProvider: () => setup.defaultProvider(),
+    machines: () => machines.list().length,
+  })
+  if (carried?.enabled.length) console.log(`[box-yard] plugins: kept what this install uses (${PluginStore.names(carried)}); change them in Settings › Plugins`)
   const ttsSettings = new TtsSettingsStore(store, c)
   const tts = new TtsService({
     settings: ttsSettings,
@@ -637,13 +641,14 @@ export function createBoxYard(
   const thumbs = new Thumbs()
   // Read the running commit now, before a `git pull` can move HEAD under this process.
   buildInfo()
-  const tasks = new TaskManager({ config: c, store, provider, hub, redis, artifacts, uploads, settings, github: opts.github, gpu, vast, daytona, docker, machines, identities, logins })
+  const tasks = new TaskManager({ config: c, store, provider, hub, redis, artifacts, uploads, settings, github: opts.github, codexModelProbe: opts.codexModelProbe, gpu, vast, daytona, docker, machines, identities, logins, localMemory: () => machine.memory() })
   const githubReferences = new GithubReferences({
     project: (id) => store.getProject(id),
     token: opts.github?.token ?? ((id) => c.mock ? null : tasks.githubToken(id) || null),
     fetch: opts.github?.fetch ?? (c.mock ? null : fetch),
   })
   tasks.runnerProblem = (runner, key, cli, gpuCloud) => setup.runnerProblem(runner, key, cli, gpuCloud)
+  tasks.pluginProblem = (cli, runner, gpuCloud) => setup.pluginProblem(cli, runner, gpuCloud)
   // The chats' "@" list (server/runTargets.ts): the same runner checks and machines the task tools go by.
   const runTargetDeps: RunTargetDeps = {
     runnerProblem: (runner, gpuCloud) => setup.runnerProblem(runner, undefined, undefined, gpuCloud),
@@ -654,13 +659,19 @@ export function createBoxYard(
     harnessProblem: (cli, runner, projectId) =>
       projectId ? tasks.requireRunner(runner, projectId, {}, { agentCli: cli }).then(() => null, (err: Error) => err.message) : setup.runnerProblem(runner, undefined, cli),
     defaultRunner: (projectId) => (projectId ? store.getProject(projectId)?.runner : null) ?? setup.defaultRunner(),
+    hidden: (runner) => setup.pluginProblem(null, runner) !== null,
     harnessModels: async (cli) => {
       const s = settings.get()
-      const [claude, cursor] = await Promise.all([cli === "claude" ? claudeModels.get() : null, cli === "cursor" ? tasks.cursorModels.list() : null])
+      const [claude, cursor, codex] = await Promise.all([
+        cli === "claude" ? claudeModels.get() : null,
+        cli === "cursor" ? tasks.cursorModels.list() : null,
+        cli === "codex" ? tasks.codexModels.get() : null,
+      ])
       return {
         defaults: harnessDefaults(s),
         claude: claude?.models,
         cursor: cursor?.models ?? [],
+        codex: codex?.models,
       }
     },
   }
@@ -717,7 +728,6 @@ export function createBoxYard(
     hub.broadcast({ type: "logins", logins: logins.list() })
     hub.broadcast({ type: "setup", status: setup.status() })
   })
-  const qstash = opts.qstash !== undefined ? opts.qstash : qstashEnabled(c) ? new QStash(c.qstashToken, c.qstashUrl) : null
   const mcpToken = randomBytes(24).toString("hex")
   // Claude sessions on this computer reach /mcp on the address we listen on (127.0.0.1 unless HOST is one IP).
   const mcpUrl = `${selfUrl(c.host, c.port)}/mcp`
@@ -725,7 +735,6 @@ export function createBoxYard(
   const handshakes = new McpHandshakes()
   const captains = new CaptainManager(c, store, hub, { url: mcpUrl, token: mcpToken, handshakes }, settings)
   const orchestrator = new Orchestrator(c, store, hub, { url: mcpUrl, token: mcpToken, handshakes }, settings)
-  const scheduler = new Scheduler({ config: c, store, tasks, hub, orchestrator, qstash, now: opts.now })
   const threads = new SideThreads(c, store, hub, settings, mcpUrl, (projectId) => (projectId ? captains.threadHost(projectId) : orchestrator.threadHost()))
   // A restart for an update waits for these: they run inside the server, so it would cut their replies off.
   const selfUpdate = new SelfUpdate({
@@ -758,6 +767,9 @@ export function createBoxYard(
   // Coordinator sees: status only (docs/identities.md): its summaries, recaps and hook messages leave those projects' content out,
   // and their Captains are told to answer it with state, not content.
   orchestrator.statusOnly = (projectId) => identities.statusOnly(projectId)
+  // A chat's own harness pick (server/chatRuns.ts) holds only while that harness is added.
+  orchestrator.harnessAllowed = (cli) => plugins.has(cli)
+  captains.harnessAllowed = (cli) => plugins.has(cli)
   captains.statusOnly = (projectId) => identities.statusOnly(projectId)
   // A Captain's read-only clone of its repo authenticates like a local-runner task's clone.
   captains.gitAuth = (projectId) => tasks.localGitAuth(projectId)
@@ -772,10 +784,17 @@ export function createBoxYard(
   orchestrator.env = () => coordinatorEnv.values()
   captains.logins = logins
   threads.logins = logins
-  // External MCP connectors (docs/connectors.md › Sessions): each session gets the ones its scope reaches, side threads none.
+  // MCP servers (docs/connectors.md › Sessions): each session gets the ones its scope reaches, side threads none.
   orchestrator.connectors = (ref) => connectors.session(ref)
   captains.connectors = (ref) => connectors.session(ref)
   tasks.connectors = { session: (ref) => connectors.session(ref), boxKey: (projectId) => connectors.store.boxKey(projectId) }
+  // Box Yard's own OAuth sign-in (and with it the Gmail preset) is gone: a connector that used it is removed once, and
+  // says so. Gmail comes back as an MCP server with secret env vars (docs/gmail-mcp.md).
+  const removedOAuth = connectors.store.removeOAuthConnectors()
+  if (removedOAuth.length)
+    tasks.notice(
+      `⚙️ **${removedOAuth.join(", ")}** removed: Box Yard no longer signs in to MCP servers with OAuth. Add ${removedOAuth.length === 1 ? "it" : "them"} back in Settings › MCP servers with a token or secret env vars; for Gmail, see https://github.com/AgentSystemLabs/box-yard/blob/main/docs/gmail-mcp.md`,
+    )
   // A reply thread's routed messages (sideThreads.ts): to a task's agent as from its card, or into a main chat as
   // Cody's own message. A forward still queued can be taken back (409: it was already read).
   const recalled = (take: () => unknown) => {
@@ -815,7 +834,10 @@ export function createBoxYard(
     messageCoordinator: (content, meta) => void orchestrator.hookMessage(content, meta),
     ownerName: () => settings.get().ownerName,
     statusOnly: (projectId) => identities.statusOnly(projectId),
+    defaultTimezone: () => c.defaultTimezone,
+    now: opts.now,
   })
+  tasks.isTimedRun = (taskId) => hooks.createdByTimeHook(taskId)
   hooks.start()
   const notes = new ProjectNotes({
     store,
@@ -894,10 +916,20 @@ export function createBoxYard(
   app.use(browserBoundary(c))
   // JSON answers go out brotli/gzip-compressed (server/compress.ts); the SSE stream and other streams don't.
   app.use("/api", compressResponses())
-  app.use(express.json({ limit: "10mb", verify: (req, _res, buf) => void ((req as Request & { rawBody?: string }).rawBody = buf.toString("utf8")) }))
+  app.use(express.json({ limit: "10mb" }))
 
   // The Settings UI's saves. The Coordinator's update_settings goes through the same ones, side effects included.
   const saveSettings = (patch: unknown) => {
+    // The harnesses and GPU cloud Settings runs things on must be added (Settings › Plugins).
+    // Only a change is checked: a save that repeats today's value goes through.
+    const p = (patch ?? {}) as Record<string, unknown>
+    const now = settings.get()
+    for (const k of ["agentCli", "orchestratorCli", "captainCli"] as const) {
+      const v = p[k]
+      if (isAgentCli(v) && v !== now[k] && !plugins.has(v)) throw new BadRequestError(notAddedMessage(v))
+    }
+    const gpu = p.gpuProvider
+    if (isGpuProvider(gpu) && gpu !== now.gpuProvider && !plugins.has(gpu)) throw new BadRequestError(notAddedMessage(gpu))
     const info = settings.update(patch)
     hub.broadcast({ type: "settings", info })
     applyPoolChange()
@@ -911,6 +943,8 @@ export function createBoxYard(
     tasks.prComments.reschedule()
     // Warm Captain processes: off ends them, a new idle time applies to them now, and a new model or login restarts them.
     captains.settingsChanged()
+    // What the Coordinator's chat runs on (its readout's Default) may have changed.
+    orchestrator.settingsChanged()
     return info
   }
   const saveRunpodSettings = (patch: unknown) => {
@@ -943,11 +977,44 @@ export function createBoxYard(
     return info
   }
   const saveRunner = async (runner: unknown) => {
+    if (isDefaultProvider(runner) && !defaultProviderAdded(plugins.state(), runner)) throw new BadRequestError(notAddedMessage(runner === "box" ? "upstash" : runner))
     setup.setRunner(runner)
+    // A gh login may now stand in for the GitHub token, and /api/health's problems change.
+    return saveRunnerStatus()
+  }
+  /**
+   * Save which harnesses and runners the owner uses (onboarding's first step, Settings › Plugins). What Settings runs
+   * on follows: a Coordinator, Captain, task harness, GPU cloud or default provider that was removed moves to the first
+   * one added, so nothing points at a plugin that's gone. Projects and tasks keep theirs; new tasks on one are refused.
+   */
+  const savePlugins = async (ids: unknown[]) => {
+    const state = plugins.set(ids)
+    const s = settings.get()
+    const managers = enabledManagers(state)
+    const harnesses = enabledHarnesses(state)
+    const clouds = enabledGpuClouds(state)
+    const patch: Record<string, unknown> = {}
+    if (!state.enabled.includes(s.orchestratorCli)) patch.orchestratorCli = managers[0]
+    if (!state.enabled.includes(s.captainCli)) patch.captainCli = managers[0]
+    if (!state.enabled.includes(s.agentCli)) patch.agentCli = harnesses[0]
+    if (clouds.length && !state.enabled.includes(s.gpuProvider)) patch.gpuProvider = clouds[0]
+    if (Object.keys(patch).length) saveSettings(patch)
+    else {
+      // A chat's pick on a harness that's gone falls back to Settings': their readouts say so.
+      captains.settingsChanged()
+      orchestrator.settingsChanged()
+    }
+    const current = setup.defaultProvider()
+    if (!current || !defaultProviderAdded(state, current)) {
+      const next = DEFAULT_PROVIDERS.find((p) => defaultProviderAdded(state, p))
+      if (next) setup.setRunner(next)
+    }
+    return saveRunnerStatus()
+  }
+  const saveRunnerStatus = async () => {
     if (setup.onThisComputer()) await setup.refreshLocal()
     const status = setup.status()
     hub.broadcast({ type: "setup", status })
-    // A gh login may now stand in for the GitHub token, and /api/health's problems change.
     applyPoolChange()
     return status
   }
@@ -963,7 +1030,6 @@ export function createBoxYard(
     server: () => ({
       timezone: { value: c.defaultTimezone, envVar: "BOXYARD_TIMEZONE" },
       maxUploadMb: { value: c.maxUploadMb, envVar: "BOXYARD_MAX_UPLOAD_MB" },
-      scheduler: { value: scheduler.mode, envVar: "QSTASH_TOKEN", note: "qstash when QSTASH_TOKEN is set, else local" },
       boxProvider: { value: setup.status().boxes.provider, envVar: "BOX_PROVIDER", note: "BOX_PROVIDER, else Upstash once an Upstash key is saved in Settings › Box providers › Upstash boxes" },
       localDir: { value: tildePath(c.localDir), envVar: "BOXYARD_LOCAL_DIR" },
     }),
@@ -974,49 +1040,14 @@ export function createBoxYard(
   app.all(
     "/mcp",
     mcpHandler(
-      { store, tasks, hub, artifacts, publicUrl, scheduler, uploads, settings, settingsTools, captains, hooks, notes, ownerQuestions, coordinatorCompactionsDir: orchestrator.compactionsDir, defaultRunner: () => setup.defaultRunner(), defaultGpuProvider: () => setup.defaultGpuProvider(), identities, identityDetector, threads, machine, connectors: connectors.store, machines: machineActions, turnPicks: (caller) => (caller.kind === "captain" ? captains.turnPicks(caller.projectId) : orchestrator.turnPicks) },
+      { store, tasks, hub, artifacts, publicUrl, uploads, settings, settingsTools, captains, hooks, notes, ownerQuestions, coordinatorCompactionsDir: orchestrator.compactionsDir, defaultRunner: () => setup.defaultRunner(), defaultGpuProvider: () => setup.defaultGpuProvider(), identities, identityDetector, threads, machine, opener, connectors: connectors.store, machines: machineActions, turnPicks: (caller) => (caller.kind === "captain" ? captains.turnPicks(caller.projectId) : orchestrator.turnPicks) },
       mcpToken,
       handshakes,
     ),
   )
 
-  // QStash calls this when a schedule is due. No login: the QStash signature is the auth.
-  app.post("/qstash/schedules/:id", express.text({ type: () => true, limit: "1mb" }), (req, res) => {
-    const id = String(req.params.id)
-    const raw = (req as Request & { rawBody?: string }).rawBody ?? (typeof req.body === "string" ? req.body : "")
-    const problem = verifyQStashSignature({
-      signature: req.header("upstash-signature"),
-      body: raw,
-      url: scheduler.qstashUrl(id),
-      keys: [c.qstashCurrentSigningKey, c.qstashNextSigningKey],
-    })
-    if (problem) return void res.status(401).json({ error: `QStash signature rejected: ${problem}` })
-    // 200 even when there is nothing to do, so QStash doesn't retry.
-    res.json({ result: scheduler.fireFromQStash(id) })
-  })
-
   app.get("/healthz", (_req, res) => {
     res.json({ ok: true, pid: process.pid })
-  })
-
-  // A connector's OAuth provider sends the browser back here (docs/connectors.md › Where the redirect lands). No login:
-  // on an iPhone the provider's page opens in Safari, which a home-screen Box Yard doesn't share cookies with. The state
-  // is the gate: made by a logged-in Sign in, single use, ten minutes, and useless without the verifier held here.
-  app.get(OAUTH_CALLBACK_PATH, async (req, res) => {
-    res.set({
-      "Cache-Control": "no-store",
-      "Referrer-Policy": "no-referrer",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-      "X-Content-Type-Options": "nosniff",
-    })
-    const params = new URLSearchParams(Object.entries(req.query).flatMap(([k, v]) => (typeof v === "string" ? [[k, v]] : [])))
-    try {
-      const done = await connectors.finishSignIn(params)
-      res.type("html").send(callbackPage(true, `${done.label} is connected.`, "You can close this tab: Settings › Connectors shows it."))
-    } catch (err) {
-      const message = err instanceof BadRequestError ? err.message : "Something went wrong finishing the sign-in."
-      res.status(400).type("html").send(callbackPage(false, "The sign-in didn't finish.", redact(message, secretValues())))
-    }
   })
 
   // ---- auth
@@ -1070,12 +1101,11 @@ export function createBoxYard(
       problems,
       pool: tasks.limits(),
       orchestratorBusy: orchestrator.busy,
-      scheduler: scheduler.mode,
       build: buildInfo(),
     }
   }
   // Text-to-speech keys appear only as set/unset plus where they come from.
-  const publicSettings = () => ({ defaultTimezone: c.defaultTimezone, scheduler: scheduler.mode, maxUploadMb: c.maxUploadMb, ttsKeys: ttsSettings.info().keys, localDir: tildePath(c.localDir) })
+  const publicSettings = () => ({ defaultTimezone: c.defaultTimezone, maxUploadMb: c.maxUploadMb, ttsKeys: ttsSettings.info().keys, localDir: tildePath(c.localDir) })
   api.get("/health", async (_req, res) => {
     await lookUpClis()
     res.json(health())
@@ -1116,7 +1146,6 @@ export function createBoxYard(
       "/api/agent-settings": settings.info(),
       "/api/settings": publicSettings(),
       "/api/notifications?limit=50": store.listNotifications(50),
-      "/api/schedules": scheduler.list({}),
       "/api/artifacts": store.listArtifacts({}),
       "/api/boxes": tasks.boxes(),
     }
@@ -1131,6 +1160,11 @@ export function createBoxYard(
   api.get("/projects", (_req, res) => {
     res.json(store.listProjects())
   })
+  /** A project set to a harness or runner the owner hasn't added (Settings › Plugins) is refused. */
+  const requirePlugins = (cli: AgentCli | null, runner: Runner | null, gpu?: GpuProvider | null) => {
+    const problem = setup.pluginProblem(cli, runner, gpu)
+    if (problem) throw new BadRequestError(problem)
+  }
   api.post("/projects", (req, res) => {
     const body = parse(schemas.project, req.body)
     if (store.findProject(body.name)) throw new BadRequestError(`A project named "${body.name}" already exists.`)
@@ -1138,6 +1172,7 @@ export function createBoxYard(
     const runner = body.runner ?? setup.defaultRunner()
     requireIdentityRunner(body.identityId ?? DEFAULT_IDENTITY_ID, runner)
     const gpuProvider = body.gpuProvider ?? (body.runner ? undefined : (setup.defaultGpuProvider() ?? undefined))
+    requirePlugins(body.agentCli ?? null, runner, gpuProvider)
     const project = store.createProject({ ...body, runner, ...(gpuProvider !== undefined && { gpuProvider }) })
     hub.broadcast({ type: "project", project })
     res.status(201).json(project)
@@ -1159,6 +1194,7 @@ export function createBoxYard(
   api.patch("/projects/:id", (req, res) => {
     const body = parse(schemas.projectPatch, req.body)
     const before = store.getProject(req.params.id!)
+    if (before && (body.agentCli || body.runner || body.gpuProvider)) requirePlugins(body.agentCli ?? null, body.runner ?? (body.gpuProvider ? "gpu" : null), body.gpuProvider ?? before.gpuProvider)
     if (before && (body.identityId !== undefined || body.runner !== undefined)) requireIdentityRunner(body.identityId ?? before.identityId, body.runner ?? before.runner ?? "box")
     // Like assign_identity: a running turn keeps the account it started with.
     const busy = before && body.identityId !== undefined && body.identityId !== before.identityId ? runningTask(store, before.id) : undefined
@@ -1272,36 +1308,11 @@ export function createBoxYard(
     connectors.store.removeSecret(req.params.id!, "token")
     res.json(connectors.store.require(req.params.id!))
   })
-  api.put("/connectors/:id/client-secret", (req, res) => {
-    res.json(connectors.saveSecret(req.params.id!, "client_secret", parse(secretBody, req.body).value))
-  })
-  api.delete("/connectors/:id/client-secret", (req, res) => {
-    connectors.store.removeSecret(req.params.id!, "client_secret")
-    res.json(connectors.store.require(req.params.id!))
-  })
   api.put("/connectors/:id/env/:name", (req, res) => {
     res.json(connectors.saveSecret(req.params.id!, { env: req.params.name! }, parse(secretBody, req.body).value))
   })
   api.delete("/connectors/:id/env/:name", (req, res) => {
     connectors.store.removeSecret(req.params.id!, `env:${req.params.name!}`)
-    res.json(connectors.store.require(req.params.id!))
-  })
-  /**
-   * Start an OAuth sign-in: the provider's page to open, and whether it comes back by itself or Cody pastes the address
-   * it lands on. It returns only to an address this request came in on (or BOXYARD_PUBLIC_URL).
-   */
-  api.post("/connectors/:id/oauth/start", async (req, res) => {
-    const body = parse(z.object({ origin: z.string().max(500).optional() }).strict(), req.body ?? {})
-    const here = [req.get("origin"), `${req.protocol}://${req.get("host")}`].filter((x): x is string => !!x)
-    res.json(await connectors.signIns.start(req.params.id!, body.origin ?? here[0]!, here))
-  })
-  /** Paste-back: the address the provider's page ended up on (a loopback one that didn't load on this device). */
-  api.post("/connectors/oauth/complete", async (req, res) => {
-    const { url } = parse(z.object({ url: z.string().min(1).max(8000) }).strict(), req.body)
-    res.json(await connectors.finishSignIn(ConnectorSignIns.pasted(url)))
-  })
-  api.post("/connectors/:id/sign-out", (req, res) => {
-    connectors.store.signOut(req.params.id!)
     res.json(connectors.store.require(req.params.id!))
   })
   /** Connect the way a session would and list its tools; sets its status. */
@@ -1313,7 +1324,6 @@ export function createBoxYard(
     if (req.query.ifResting !== undefined && req.query.ifResting !== "1") throw new BadRequestError("ifResting must be 1")
     const release = req.query.ifResting === "1" ? captains.reserveRestingDeletion(id) : null
     try {
-      for (const s of store.listSchedules({ projectId: id })) await scheduler.remove(s.id)
       for (const t of store.listTasks({ projectId: id })) {
         // A parent's existing deletion cascade may already have removed this child.
         if (release && !store.getTaskRow(t.id)) continue
@@ -1445,6 +1455,12 @@ export function createBoxYard(
     res.json({ ok: true })
   })
   // Stop the Captain's running turn (Captain.stopTurn). `stopped`: false when no turn was running.
+  // What this project's Captain's chat runs on (server/chatRuns.ts): its harness, model and effort, over Settings'.
+  api.post("/projects/:id/captain/picks", (req, res) => {
+    const id = req.params.id!
+    if (!store.getProject(id)) throw new BadRequestError("No such project")
+    res.json(captains.get(id).setChatPicks(parse(schemas.sideThreadPicks, req.body)))
+  })
   api.post("/projects/:id/captain/stop", (req, res) => {
     const id = req.params.id!
     if (!store.getProject(id)) throw new BadRequestError("No such project")
@@ -1558,7 +1574,7 @@ export function createBoxYard(
   api.post("/tasks/:id/reopen", (req, res) => {
     res.json(tasks.reopenTask(req.params.id!))
   })
-  // The task page's PR sheet: the PR's checks, mergeability, review and files, from GitHub (server/prDetails.ts).
+  // The task details' PR section: the PR's checks, mergeability, review and files, from GitHub (server/prDetails.ts).
   api.get("/tasks/:id/pr", async (req, res) => {
     res.json(await tasks.prDetails.get(req.params.id!))
   })
@@ -1575,6 +1591,10 @@ export function createBoxYard(
   api.post("/tasks/:id/retry", (req, res) => {
     res.json(tasks.retryTask(req.params.id!))
   })
+  // Cody's model and effort pick for a task's next turns, from its chat (null: the project's or Settings' again).
+  api.post("/tasks/:id/model", (req, res) => {
+    res.json(tasks.setTaskPins(req.params.id!, parse(schemas.taskPins, req.body ?? {})))
+  })
   api.post("/tasks/:id/continue", async (req, res) => {
     res.json(await tasks.continueTask(req.params.id!, parse(schemas.taskContinuation, req.body ?? {})))
   })
@@ -1582,6 +1602,12 @@ export function createBoxYard(
     const port = Number((req.body as { port?: unknown })?.port)
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new BadRequestError("port must be 1-65535")
     res.json(await tasks.previewUrl(req.params.id!, port))
+  })
+  // The task's page is open and shows a preview: look whether its server still answers (a stopped one leaves the task
+  // through a task update). Rate-limited per task, and never wakes a sleeping box (server/previewWatch.ts).
+  api.post("/tasks/:id/previews/check", (req, res) => {
+    tasks.checkPreviews(req.params.id!)
+    res.status(202).json({ ok: true })
   })
   api.delete("/tasks/:id", async (req, res) => {
     if (req.query.ifResting !== undefined && req.query.ifResting !== "1") throw new BadRequestError("ifResting must be 1")
@@ -1594,43 +1620,6 @@ export function createBoxYard(
     } finally { release?.() }
   })
 
-  // ---- schedules
-  api.get("/schedules", (req, res) => {
-    const projectId = typeof req.query.projectId === "string" ? req.query.projectId : undefined
-    const target = req.query.target === "project" || req.query.target === "orchestrator" ? req.query.target : undefined
-    res.json(scheduler.list({ projectId, target }))
-  })
-  api.get("/schedule-runs", (_req, res) => {
-    res.json(store.listScheduleRuns({ limit: 300 }))
-  })
-  api.get("/schedules/preview", (req, res) => {
-    // Validate a cron + time zone and show the next runs, for the create form.
-    const cron = String(req.query.cron ?? "")
-    const timezone = String(req.query.timezone || c.defaultTimezone)
-    try {
-      if (!isValidTimeZone(timezone)) throw new Error(`Unknown time zone "${timezone}"`)
-      parseCron(cron)
-      res.json({ ok: true, description: describeCron(cron), next: nextRuns(cron, Date.now(), timezone, 5), timezone })
-    } catch (err) {
-      res.json({ ok: false, error: (err as Error).message, next: [], timezone })
-    }
-  })
-  api.post("/schedules", async (req, res) => {
-    res.status(201).json(await scheduler.create(parse(schemas.schedule, req.body)))
-  })
-  api.get("/schedules/:id/runs", (req, res) => {
-    res.json(scheduler.runs(req.params.id!))
-  })
-  api.patch("/schedules/:id", async (req, res) => {
-    res.json(await scheduler.update(req.params.id!, parse(schemas.schedulePatch, req.body)))
-  })
-  api.post("/schedules/:id/run", (req, res) => {
-    res.status(201).json(scheduler.runNow(req.params.id!))
-  })
-  api.delete("/schedules/:id", async (req, res) => {
-    await scheduler.remove(req.params.id!)
-    res.json({ ok: true })
-  })
   api.get("/settings", (_req, res) => {
     res.json(publicSettings())
   })
@@ -1645,6 +1634,10 @@ export function createBoxYard(
     res.json(setup.status())
   })
   /** The setup choice of where agents run: "local" (This computer, no Upstash key needed, the fresh-install default), "box" or "docker". New projects follow it. */
+  /** Which harnesses and box providers Box Yard shows and runs (shared/plugins.ts): the whole set, by id. */
+  api.put("/setup/plugins", async (req, res) => {
+    res.json(await savePlugins(parse(z.object({ enabled: z.array(z.enum(PLUGIN_IDS)).max(PLUGIN_IDS.length) }).strict(), req.body).enabled))
+  })
   api.put("/setup/runner", async (req, res) => {
     res.json(await saveRunner(parse(z.object({ runner: z.enum(DEFAULT_PROVIDERS) }).strict(), req.body).runner))
   })
@@ -1693,7 +1686,8 @@ export function createBoxYard(
   api.post("/setup/test/:key", async (req, res) => {
     const key = String(req.params.key)
     if (!(CREDENTIAL_KEYS as readonly string[]).includes(key)) throw new BadRequestError(`Unknown credential: ${key}`)
-    const { value } = parse(z.object({ value: z.string().max(4000).optional() }).strict(), req.body ?? {})
+    // A login file (Codex auth.json, OpenCode auth.json) is several tokens, far past a key. setup.test applies each credential's own limit.
+    const { value } = parse(z.object({ value: z.string().optional() }).strict(), req.body ?? {})
     res.json(await setup.test(key as CredentialKey, value))
   })
 
@@ -1996,6 +1990,13 @@ export function createBoxYard(
   api.get("/threads", (req, res) => {
     res.json(threads.list(threadChat(req.query.projectId)))
   })
+  // What a new thread on the chat runs on (its picker's Default).
+  api.get("/threads/defaults", (req, res) => {
+    res.json(threads.defaults(threadChat(req.query.projectId)))
+  })
+  api.post("/threads/:id/picks", (req, res) => {
+    res.json(threads.configure(req.params.id!, parse(schemas.sideThreadPicks, req.body)))
+  })
   api.post("/threads", (req, res) => {
     const body = parse(schemas.sideThread, req.body)
     res.status(201).json(threads.create({ ...body, projectId: body.projectId ?? null }))
@@ -2020,6 +2021,12 @@ export function createBoxYard(
   api.post("/threads/:id/seen", (req, res) => {
     res.json(threads.seen(req.params.id!))
   })
+  // The thread's cost breakdown (shared/spendBreakdown.ts): its composer's running cost and ⋯'s Cost breakdown. Its runs
+  // are its chat's spend as well (the Captain's or the Coordinator's), so this is a view of them, not more spend.
+  api.get("/threads/:id/usage", (req, res) => {
+    threads.get(req.params.id!)
+    res.json(store.threadSpend(req.params.id!))
+  })
   api.post("/threads/:id/stop", (req, res) => {
     threads.get(req.params.id!)
     threads.stop(req.params.id!)
@@ -2031,6 +2038,14 @@ export function createBoxYard(
   })
   api.get("/orchestrator", (_req, res) => {
     res.json(orchestrator.state())
+  })
+  // What the Coordinator's own chat runs on (server/chatRuns.ts): its harness, model and effort, over Settings'.
+  api.post("/orchestrator/picks", (req, res) => {
+    res.json(orchestrator.setChatPicks(parse(schemas.sideThreadPicks, req.body)))
+  })
+  // The Coordinator's cost breakdown (shared/spendBreakdown.ts): what its composer's running cost opens.
+  api.get("/orchestrator/usage", (_req, res) => {
+    res.json(store.coordinatorSpend())
   })
   // The Coordinator's own env vars (Settings › Coordinator › Env vars): their names out, values only ever in. The next
   // run reads them, so a saved Claude token applies without a restart.
@@ -2111,6 +2126,9 @@ export function createBoxYard(
   }
   api.get("/agent-settings", (_req, res) => {
     res.json(settings.info())
+  })
+  api.get("/codex/models", async (_req, res) => {
+    res.json(await tasks.codexModels.get())
   })
   // Cursor's models for Settings › Box agents (server/cursor.ts): `cursor-agent models` on this server, cached for
   // hours; `?refresh=1` asks the CLI again. Never fails: the saved list or Box Yard's snapshot stands in, with why.
@@ -2299,7 +2317,6 @@ export function createBoxYard(
     orchestrator,
     captains,
     threads,
-    scheduler,
     settings,
     settingsTools,
     setup,
@@ -2321,8 +2338,7 @@ export function createBoxYard(
       if (setup.onThisComputer()) await setup.refreshLocal()
       await tasks.start()
       machine.start()
-      scheduler.start()
-      orchestrator.resumeScheduled()
+      orchestrator.resumeQueued()
       captains.resume()
       captains.startUpkeep()
       ownerQuestions.start()
@@ -2332,11 +2348,8 @@ export function createBoxYard(
         if (captains.anyBusy()) return true
         if (threads.anyBusy) return true
         if (store.listTaskRows({ status: ["queued", "starting", "working"] }).length) return true
-        // Without QStash nothing wakes a paused box for a schedule, so stay up for ones due soon.
-        if (!qstash) {
-          const soon = Date.now() + 15 * 60_000
-          if (store.listSchedules({}).some((x) => x.enabled && x.nextRunAt !== null && x.nextRunAt <= soon)) return true
-        }
+        // Nothing wakes a paused box for a time hook, so stay up for ones due soon.
+        if (hooks.timeHookDueBy(Date.now() + 15 * 60_000)) return true
         return false
       })
     },
@@ -2344,7 +2357,6 @@ export function createBoxYard(
       ownerQuestions.stop()
       retro.stop()
       hooks.stop()
-      scheduler.stop()
       machine.stop()
       tasks.stop()
       captains.stop()
@@ -2357,13 +2369,4 @@ export function createBoxYard(
       db.close()
     },
   }
-}
-
-const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!)
-
-/** The page a connector's OAuth callback shows: no script, nothing from the request but the escaped message. */
-function callbackPage(ok: boolean, title: string, detail: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>Box Yard: ${escapeHtml(title)}</title>
-<style>body{font:16px/1.5 system-ui,-apple-system,sans-serif;background:#0b0d10;color:#e6e8eb;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;box-sizing:border-box}main{max-width:28rem}h1{font-size:1.25rem;color:${ok ? "#4ade80" : "#f87171"}}p{color:#a3a9b1}</style></head>
-<body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(detail)}</p></main></body></html>`
 }

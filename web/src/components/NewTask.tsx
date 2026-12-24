@@ -16,10 +16,13 @@ import { EFFORT_LABEL, findModel } from "../../../shared/models"
 import { EffortPicker, ModelPicker } from "./ModelPicker"
 import { OpenCodeModelInput } from "./OpenCodeModelInput"
 import { CursorModelSelect } from "./CursorModelSelect"
+import { CodexModelSelect } from "./CodexModelSelect"
 import { titleFromPrompt } from "../../../shared/taskTitle"
 import { type Effort, type Project } from "../../../shared/types"
 import { LOCAL_UNSANDBOXED, RUNNER_LABEL, RUNNER_PHRASE, type Runner } from "../../../shared/runner"
-import { AGENT_CLIS, AGENT_CLI_LABEL, hasSeparateEffort, CODEX_MODEL_SUGGESTIONS, DEFAULT_AGENT_CLI, type AgentCli } from "../../../shared/agentCli"
+import { useHarnesses, useRunners } from "../lib/plugins"
+import { AGENT_CLI_LABEL, hasSeparateEffort, DEFAULT_AGENT_CLI, type AgentCli } from "../../../shared/agentCli"
+import { harnessDefaults } from "../../../shared/harnessDefaults"
 import { Modal, focusables } from "./Modal"
 import { Kbd } from "./Kbd"
 import { formatSize } from "./Attachments"
@@ -537,6 +540,9 @@ export function NewTaskDialog({
   const projectCli: AgentCli = project?.agentCli ?? settings?.agentCli ?? DEFAULT_AGENT_CLI
   const [cli, setCli] = useState<AgentCli | "">("")
   const agentCli = cli || projectCli
+  // Only what the owner added (Settings › Plugins).
+  const harnesses = useHarnesses()
+  const runners = useRunners()
   const picker = useRef<HTMLInputElement>(null)
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const models = useModels()
@@ -556,7 +562,8 @@ export function NewTaskDialog({
   // follows it. It is the folded options' label, so a choice made there still shows.
   const modelName = (id: string) => (agentCli === "claude" ? (findModel(models, id)?.label ?? id) : id)
   const usedModel = model || (agentCli === "opencode" ? settings?.agentOpencodeModel : agentCli === "cursor" ? settings?.agentCursorModel : agentCli === "codex" ? settings?.agentCodexModel : settings?.agentModel)
-  const usedEffort = hasSeparateEffort(agentCli) ? effort || (agentCli === "claude" && settings?.agentEffort !== "orchestrator" ? settings?.agentEffort : "") : ""
+  const defaultEffort = harnessDefaults(settings)[agentCli].effort
+  const usedEffort = hasSeparateEffort(agentCli) ? effort || (defaultEffort !== "orchestrator" ? defaultEffort : "") || "" : ""
   const runsWith = [AGENT_CLI_LABEL[agentCli], usedModel ? modelName(usedModel) : "default model", usedEffort && EFFORT_LABEL[usedEffort]].filter(Boolean).join(" · ")
   const whyId = useId()
   const envId = useId()
@@ -708,7 +715,7 @@ export function NewTaskDialog({
                 data-testid="new-task-agent-cli"
               >
                 <option value="">Default ({AGENT_CLI_LABEL[projectCli]})</option>
-                {AGENT_CLIS.map((c) => (
+                {harnesses.map((c) => (
                   <option key={c} value={c}>
                     {AGENT_CLI_LABEL[c]}
                   </option>
@@ -721,14 +728,7 @@ export function NewTaskDialog({
               ) : agentCli === "cursor" ? (
                 <CursorModelSelect id="new-task-cursor-model" compact value={model} onChange={setModel} defaultLabel={`Default (${settings?.agentCursorModel || "Cursor's default"})`} testId="new-task-model" />
               ) : agentCli === "codex" ? (
-                <Select className="w-full" value={model} onChange={(e) => setModel(e.target.value)} data-testid="new-task-model">
-                  <option value="">Default ({settings?.agentCodexModel || "Codex's default"})</option>
-                  {CODEX_MODEL_SUGGESTIONS.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </Select>
+                <CodexModelSelect id="new-task-codex-model" value={model} onChange={setModel} defaultLabel={`Default (${settings?.agentCodexModel || "Codex's default"})`} testId="new-task-model" />
               ) : (
                 <ModelPicker value={model} onChange={setModel} defaultLabel={`Default${settings?.agentModel ? ` (${modelName(settings.agentModel)})` : ""}`} testId="new-task-model" />
               )}
@@ -747,15 +747,16 @@ export function NewTaskDialog({
                 <EffortPicker
                   value={effort}
                   onChange={(v) => setEffort(v as Effort | "")}
-                  model={model || (agentCli === "codex" ? settings?.agentCodexModel : settings?.agentModel) || ""}
-                  effective={effort || (settings?.agentEffort !== "orchestrator" ? settings?.agentEffort : "") || ""}
-                  lead={<option value="">Default{settings?.agentEffort ? ` (${settings.agentEffort === "orchestrator" ? "Coordinator decides" : EFFORT_LABEL[settings.agentEffort]})` : ""}</option>}
+                  cli={agentCli}
+                  model={usedModel || ""}
+                  effective={usedEffort}
+                  lead={<option value="">Default{defaultEffort ? ` (${defaultEffort === "orchestrator" ? "Coordinator decides" : EFFORT_LABEL[defaultEffort]})` : ""}</option>}
                   testId="new-task-effort"
                 />
               )}
             </Field>
           </div>
-          <RunHereToggle on={runsOn === "local"} projectLocal={projectRunner === "local"} onChange={(on) => setRunner(on ? "local" : projectRunner === "local" ? "box" : projectRunner)} />
+          {runners.includes("local") && (projectRunner !== "local" || runners.includes("box")) && <RunHereToggle on={runsOn === "local"} projectLocal={projectRunner === "local"} onChange={(on) => setRunner(on ? "local" : projectRunner === "local" ? "box" : projectRunner)} />}
         </div>
         {/* Said whether the options are folded or not. */}
         {runsOn === "local" && (

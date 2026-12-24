@@ -5,7 +5,7 @@
 import { memo, useId, useMemo } from "react"
 import { ChevronRight, Gauge } from "lucide-react"
 import { useLimits } from "../lib/queries"
-import { runDayTime, untilText } from "../lib/scheduleText"
+import { runDayTime, untilText } from "../lib/timeText"
 import { Loading } from "./Loading"
 import { useOpenUsage, useUsageToSettings } from "./UsageHost"
 import { Button, TAP_AREA, cx, timeAgo, useMinuteClock } from "./ui"

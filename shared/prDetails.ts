@@ -1,4 +1,4 @@
-// A task's pull request as the task page's PR sheet shows it: checks, mergeability, review and files changed, read
+// A task's pull request as the task details' PR section shows it: checks, mergeability, review and files changed, read
 // from GitHub on demand (server/prDetails.ts, GET /api/tasks/:id/pr). Nothing here is stored.
 import type { PrState } from "./types.js"
 

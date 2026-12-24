@@ -15,7 +15,6 @@ import {
   DEFAULT_CAPTAIN_MODEL,
   DEFAULT_EFFORT,
   DEFAULT_MODEL,
-  DEFAULT_RELAY_MODEL,
   EFFORTS,
   SIZE_DEFAULTS,
   WORKER_SIZES,
@@ -59,9 +58,10 @@ import {
 const KEY = "settings"
 /**
  * Settings a former build saved that no longer exist. Saved values and patches (an open tab from before) drop them
- * quietly, never an error. startInZen: the layout it switched to is the only one now.
+ * quietly, never an error. startInZen: the layout it switched to is the only one now. orchestratorRelay (a lighter
+ * model for the Coordinator's relay-only turns) and agentRoutingConfig (the routing YAML) were removed.
  */
-const RETIRED_SETTINGS = ["startInZen"]
+const RETIRED_SETTINGS = ["startInZen", "orchestratorRelay", "agentRoutingConfig"]
 
 const withoutRetired = (json: unknown): unknown => {
   if (!json || typeof json !== "object" || Array.isArray(json)) return json
@@ -100,7 +100,6 @@ export const DEFAULT_SETTINGS: Settings = {
   // A fixed token count, not a share of the window: 80% of a 1M window let every Coordinator and Captain turn
   // carry up to 800k tokens of history. A value saved in Settings wins (only changed keys are saved).
   orchestratorAutoCompact: { enabled: true, unit: "tokens", value: DEFAULT_AUTOCOMPACT_TOKENS },
-  orchestratorRelay: DEFAULT_RELAY_MODEL,
   captainCli: DEFAULT_MANAGER_CLI,
   captainModel: DEFAULT_CAPTAIN_MODEL,
   captainCodexModel: "",
@@ -119,7 +118,6 @@ export const DEFAULT_SETTINGS: Settings = {
   agentCursorModel: DEFAULT_CURSOR_MODEL,
   agentOpencodeModel: "",
   agentEffort: DEFAULT_EFFORT,
-  agentRoutingConfig: "",
   // Off means the CLI's own default (compact near the model's window) applies.
   agentAutoCompact: { enabled: false, unit: "percent", value: 80 },
   workerSize: "small",
@@ -271,10 +269,6 @@ export const settingsPatch = z
     orchestratorCodexModel: codexModelSetting,
     orchestratorEffort: z.enum(CODEX_EFFORTS),
     orchestratorAutoCompact: autoCompact,
-    orchestratorRelay: z
-      .object({ enabled: z.boolean(), model, effort: z.enum(EFFORTS) })
-      .strict()
-      .describe("The Coordinator's relay-only turns (task updates, no message from Cody) on this model and effort when enabled. Off by default: another model or effort starts each such turn with a cold prompt cache."),
     captainCli: z.enum(MANAGER_CLIS).describe('"claude" or "codex": Cursor and OpenCode run task agents only'),
     captainModel: model,
     captainCodexModel: codexModelSetting,
@@ -303,7 +297,6 @@ export const settingsPatch = z
       .describe('Box agents\' model on Cursor: an id from `cursor-agent models` (its effort is part of it, e.g. claude-opus-5-5-high, gpt-5.6-sol-high, composer-2.5), default "auto"; "" is the CLI\'s own default'),
     agentCodexEffort: z.enum([...CODEX_EFFORTS, "orchestrator"]),
     agentEffort: z.enum([...EFFORTS, "orchestrator"]),
-    agentRoutingConfig: z.string().max(50_000),
     agentAutoCompact: autoCompact,
     workerSize: z.enum(WORKER_SIZES),
     gpuProvider: z

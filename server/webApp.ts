@@ -48,7 +48,7 @@ export function webApp(webDir: string) {
   router.use((req, res, next) => (req.method === "GET" || req.method === "HEAD" ? sendPrecompressed(req, res, next, req.path) : next()))
   router.use(express.static(root, { index: false, setHeaders: (res, file) => res.setHeader("Cache-Control", cacheControlFor(urlOf(root, file))) }))
   // A missing /assets/ file 404s: an old tab asking for a previous build's chunk must not get index.html as code.
-  router.get(/^\/(?!api\/|mcp|artifacts\/|qstash\/|assets\/).*/, (req, res) =>
+  router.get(/^\/(?!api\/|mcp|artifacts\/|assets\/).*/, (req, res) =>
     sendPrecompressed(req, res, () => res.sendFile("index.html", { root, headers: { "Cache-Control": REVALIDATE } }), "/index.html"),
   )
   return router

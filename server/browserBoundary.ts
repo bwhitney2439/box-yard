@@ -33,7 +33,7 @@ const urlHost = (host: string) => host.includes(":") && !host.startsWith("[") ? 
 /**
  * An authority gate for every route, followed by an origin gate for unsafe methods. Install before all parsers.
  * Forwarded headers are deliberately irrelevant: only configured origins can name a reverse proxy's public side.
- * Origin-less scripts, MCP and signed QStash deliveries still pass through their existing authentication gates.
+ * Origin-less scripts and MCP still pass through their existing authentication gates.
  */
 export function browserBoundary(c: BrowserBoundaryConfig, interfaces = os.networkInterfaces()): RequestHandler {
   const trusted = c.trustedOrigins.map((value) => {

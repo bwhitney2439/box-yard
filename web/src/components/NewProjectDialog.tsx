@@ -7,8 +7,9 @@ import { Modal } from "./Modal"
 import { MachineLabelPicker } from "./MachineSettings"
 import { SAVE_IDLE, StackedField } from "./SettingsBlocks"
 import { Button, LineIcon, Select, inputClass, parseEnv } from "./ui"
-import { LOCAL_UNSANDBOXED, RUNNERS, RUNNER_LABEL, type Runner } from "../../../shared/runner"
-import { AGENT_CLIS, AGENT_CLI_LABEL, DEFAULT_AGENT_CLI, type AgentCli } from "../../../shared/agentCli"
+import { LOCAL_UNSANDBOXED, RUNNER_LABEL, type Runner } from "../../../shared/runner"
+import { useHarnesses, useRunners } from "../lib/plugins"
+import { AGENT_CLI_LABEL, DEFAULT_AGENT_CLI, type AgentCli } from "../../../shared/agentCli"
 
 /** `openChat` off leaves its opener in place (Settings › Projects, whose list shows the new project). */
 export function NewProjectDialog({ onClose, openChat = true }: { onClose: () => void; openChat?: boolean }) {
@@ -22,7 +23,11 @@ export function NewProjectDialog({ onClose, openChat = true }: { onClose: () => 
   const setup = useSetup()
   // Settings › Box providers' default until picked here: the server applies it (Daytona's GPU cloud included).
   const [picked, setPicked] = useState<Runner | null>(null)
-  const runner = picked ?? setup.data?.runner.default ?? null
+  // Only the runners the owner added (Settings › Plugins): when the default isn't one, the first added one is picked.
+  const runners = useRunners()
+  const fallback = setup.data?.runner.default ?? null
+  const chosen = picked ?? (fallback && runners.includes(fallback) ? null : (runners[0] ?? null))
+  const runner = chosen ?? fallback
   const noUpstash = setup.data?.upstash.available === false
   // A GPU project runs on RunPod, Vast.ai or Daytona: any of their keys lets it be picked (Project › Settings › Boxes picks the cloud).
   const noRunPod =
@@ -32,6 +37,7 @@ export function NewProjectDialog({ onClose, openChat = true }: { onClose: () => 
   // "" follows Settings › Box agents › Agent.
   const [agentCli, setAgentCli] = useState<AgentCli | "">("")
   const defaultAgentCli = useAgentSettings().data?.settings.agentCli ?? DEFAULT_AGENT_CLI
+  const harnesses = useHarnesses()
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -39,7 +45,7 @@ export function NewProjectDialog({ onClose, openChat = true }: { onClose: () => 
     e.stopPropagation()
     if (!name.trim()) return
     const id = newClientId("prj")
-    create.mutate({ id, name: name.trim(), description, repo: repo.trim() || null, baseBranch, env: parseEnv(env), ...(picked && { runner: picked }), ...(runner === "ssh" ? { machineLabel: machineLabel || null } : {}), ...(agentCli && { agentCli }) })
+    create.mutate({ id, name: name.trim(), description, repo: repo.trim() || null, baseBranch, env: parseEnv(env), ...(chosen && { runner: chosen }), ...(runner === "ssh" ? { machineLabel: machineLabel || null } : {}), ...(agentCli && { agentCli }) })
     onClose()
     if (openChat) navigate(projectChatHref(id))
   }
@@ -85,7 +91,7 @@ export function NewProjectDialog({ onClose, openChat = true }: { onClose: () => 
         <div className="space-y-2">
           <StackedField label="Runs on" hint="You can change it later in the project's settings.">
             <Select className="w-full" value={runner} onChange={(e) => setPicked(e.target.value as Runner)} data-testid="new-project-runner">
-              {RUNNERS.map((r) => (
+              {runners.map((r) => (
                 <option key={r} value={r} disabled={(r === "box" && noUpstash) || (r === "gpu" && noRunPod) || (r === "ssh" && noMachines)}>
                   {RUNNER_LABEL[r]}
                   {r === "local"
@@ -123,7 +129,7 @@ export function NewProjectDialog({ onClose, openChat = true }: { onClose: () => 
       <StackedField label="Agent" hint="Claude Code, Codex, Cursor or OpenCode for its tasks.">
         <Select className="w-full" value={agentCli} onChange={(e) => setAgentCli(e.target.value as AgentCli | "")} data-testid="new-project-agent-cli">
           <option value="">Settings default ({AGENT_CLI_LABEL[defaultAgentCli]})</option>
-          {AGENT_CLIS.map((c) => (
+          {harnesses.map((c) => (
             <option key={c} value={c}>
               {AGENT_CLI_LABEL[c]}
             </option>

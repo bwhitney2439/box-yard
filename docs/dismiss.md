@@ -8,7 +8,7 @@ what it's based on, and where each surface stands. The shared pieces are in `web
 
 | Surface | Way out | Where | Also |
 | --- | --- | --- | --- |
-| **Drill-in** (a task, a Captain or a schedule in the panel over the chat; a thread over the chat on a phone) | **Back** `‹` | top left, before the title | Esc; touch edge swipe on a full-screen phone panel (#264); browser Back for the URL-backed panels |
+| **Drill-in** (a task or a Captain in the panel over the chat; a thread over the chat on a phone) | **Back** `‹` | top left, before the title | Esc; touch edge swipe on a full-screen phone panel (#264); browser Back for the URL-backed panels |
 | **Column** (the chat, and each panel beside it) | **Close** `×`, after Pin, only while another column is in view | top right, the header's end | Esc closes an unpinned panel; browser Back for the URL-backed panels |
 | **Interruption** (Settings, dialogs, pickers, previews, confirmations, the sidebar drawer) | **Close** `×` | top right | Esc; backdrop tap unless there are unsaved changes; Cancel in the footer of a form or confirmation |
 | **Level inside a surface** (a PR's detail in Pull requests, a task's side questions) | **Back**, named for where it goes ("Back to pull requests", "Back to the task") | replaces that surface's own `×` or Back for as long as it's open | Esc leaves the level first; the next Esc leaves the surface |
@@ -107,12 +107,12 @@ what it's based on, and where each surface stands. The shared pieces are in `web
 | --- | --- | --- | --- |
 | Task panel | × in the task header while another column is in view (none alone); Back as a sheet | closes, unless pinned beside the chat | edge swipe on a full-screen phone panel; browser Back |
 | Task panel, side questions | the same Back, as "Back to the task" (the "‹ Task" line is gone) | back to the transcript, then closes | the swipe still closes the whole panel (see Known gaps) |
-| Captain / schedule panel | × in the panel's title bar while another column is in view (none alone); Back as a sheet | closes, unless pinned beside the chat | edge swipe; browser Back |
+| Captain panel | × in the panel's title bar while another column is in view (none alone); Back as a sheet | closes, unless pinned beside the chat | edge swipe; browser Back |
 | The chat beside panels | × in its header (hides it: the panels take the width) | — | picking a chat, or the last panel closing, shows it |
 | Thread over the chat (phone) / beside it (wide) | Back "Back to the chat" / × "Close thread" (one at a time) | closes | — |
 | Settings | × top right (and a footer Close) | closes, asking first about unsaved changes | no history entry of its own (`?settings=` replaces) |
 | Settings › nested dialogs, project settings | × top right, Cancel in the footer | topmost only | — |
-| Pull requests | × on the list; Back "Back to pull requests" on a PR's detail | detail → list → closed | — |
+| Pull requests (a Captain's PR button; beside its chat, wide / over it, phone) | Back "Back to the chat" / × "Close pull requests" on the list (one at a time); Back "Back to pull requests" on a PR's detail | detail → list → closed | — |
 | Files drawer | × | clears the filter first, then closes | backdrop tap |
 | File preview | × "Close" | closes | browser Back (`?preview=`) |
 | Image viewer | × "Close" | closes | backdrop tap |

@@ -723,6 +723,8 @@ function runClaude({ turn, sessionId, resume, prompt, mcpConfigFile }) {
     let buf = ""
     // The model this CLI said it doesn't recognize, once the turn is being stopped for it (unrecognizedModelIn).
     let unknownModel = null
+    // The model its init line named (the "model" event).
+    let ranModel = null
     let unknownModelKill = null
     const watchModel = model && !OWN_WINDOW_ENV.some((k) => env[k]) ? model : null
     // Every model this CLI said it doesn't recognize, on a turn that goes on too: its window for one is a guess.
@@ -748,6 +750,11 @@ function runClaude({ turn, sessionId, resume, prompt, mcpConfigFile }) {
         if (msg.type === "result") {
           result = addResult(result, msg)
           steers?.close()
+        }
+        // The model the CLI runs, by id: what an alias ("opus", "best") or Settings' pick turned out to be.
+        if (!ranModel && msg.type === "system" && msg.subtype === "init" && !msg.parent_tool_use_id && typeof msg.model === "string" && msg.model.trim()) {
+          ranModel = msg.model.trim()
+          queue(() => emit({ t: "model", model: ranModel }))
         }
         clock.line(msg)
         const tokens = msg.type === "assistant" && msg.message?.model !== "<synthetic>" ? contextTokensOf(msg.message?.usage) : null
@@ -939,6 +946,36 @@ function steerInbox(child, turnId, queue) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Pull requests an agent opens from its shell (`gh pr create`, or its alias `gh pr new`) instead of with
+// create_pull_request. gh prints the PR's URL: on stdout when it opens one, and on stderr after "already exists" when
+// the branch has one. Every harness hands the command's output back in its tool result, so the runner reads it there
+// and reports the PR as create_pull_request does. The server also looks up PRs by the task's branch on GitHub
+// (server/prs.ts discover), which catches a PR opened any other way.
+
+const GH_PR_CREATE = /(?:^|[\s;&|(`'"/])gh\s+pr\s+(?:create|new)\b/
+const GITHUB_PR_URL = /https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/pull\/\d+/gi
+
+/** The PR a finished `gh pr create` printed (the last PR URL in its output), or null for any other command. */
+function shellPrUrl(command, output) {
+  if (!GH_PR_CREATE.test(String(command ?? ""))) return null
+  const urls = String(output ?? "").match(GITHUB_PR_URL)
+  return urls?.length ? urls[urls.length - 1] : null
+}
+
+/** The `pr` event for a PR the agent opened from its shell, with the branch its workspace is on now. */
+function shellPrEvent(url) {
+  let branch = ""
+  try {
+    // Empty on a detached HEAD: the server keeps the task's own branch then.
+    branch = execFileSync("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: path.join(taskDir, "work"), env: turnBaseEnv(), stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).toString().trim()
+  } catch {}
+  return { t: "pr", url, source: "shell", ...(branch ? { branch } : {}) }
+}
+
+/** Claude's shell commands by tool_use id, until their results come back (translate). */
+const claudeShellCalls = new Map()
+
 /** Turn one Claude stream-json message into zero or more compact events. */
 function translate(msg) {
   const out = []
@@ -948,14 +985,18 @@ function translate(msg) {
       // Box Yard's own tools emit their own, richer events.
       if (block.type === "tool_use" && !String(block.name).startsWith("mcp__boxyard__")) {
         out.push({ t: "tool", name: block.name, input: clip(block.input, 400) })
+        if (block.name === "Bash" && block.id) claudeShellCalls.set(block.id, String(block.input?.command ?? ""))
       }
     }
   } else if (msg.type === "user" && Array.isArray(msg.message?.content)) {
     for (const block of msg.message.content) {
-      if (block.type === "tool_result" && block.is_error) {
-        const text = Array.isArray(block.content) ? block.content.map((c) => c.text ?? "").join("") : block.content
-        out.push({ t: "tool_error", text: clip(text, 400) })
-      }
+      if (block.type !== "tool_result") continue
+      const text = Array.isArray(block.content) ? block.content.map((c) => c.text ?? "").join("") : block.content
+      if (block.is_error) out.push({ t: "tool_error", text: clip(text, 400) })
+      const command = claudeShellCalls.get(block.tool_use_id)
+      claudeShellCalls.delete(block.tool_use_id)
+      const url = command === undefined ? null : shellPrUrl(command, text)
+      if (url) out.push(shellPrEvent(url))
     }
   } else if (msg.type === "rate_limit_event" && msg.rate_limit_info && typeof msg.rate_limit_info === "object") {
     // A subscription's limits (server/loginLimits.ts): the server knows which login the turn had.
@@ -1296,6 +1337,7 @@ async function runCodex({ turn, sessionId, resume, prompt }) {
       const normalized = normalize(item), tool = codexTool(normalized)
       if (tool && !seen.has(item.id)) { seen.add(item.id); queue({ t: "tool", name: tool.name, input: clip(tool.input, 400) }) }
       if (finished) { const error = codexToolError(normalized); if (error) queue({ t: "tool_error", text: clip(error, 400) }) }
+      if (finished && normalized.type === "command_execution") { const url = shellPrUrl(normalized.command, normalized.aggregated_output); if (url) queue(shellPrEvent(url)) }
     } else if (msg.method === "thread/tokenUsage/updated") {
       const total = p.tokenUsage?.total
       if (total) {
@@ -1362,6 +1404,8 @@ async function runCodex({ turn, sessionId, resume, prompt }) {
     const response = await rpc(resume ? "thread/resume" : "thread/start", { ...options, ...(resume ? { threadId: sessionId } : {}) })
     thread = response.thread.id; state.threadId = thread; writeCodexDelivery(state)
     queue({ t: "session", sessionId: thread })
+    // The model the thread runs: Codex's own default when the turn named none.
+    if (typeof response.model === "string" && response.model.trim()) queue({ t: "model", model: response.model.trim() })
     activeInterrupt = () => nativeTurn ? rpc("turn/interrupt", { threadId: thread, turnId: nativeTurn }, 4000).catch(() => child.kill("SIGTERM")) : Promise.resolve(child.kill("SIGTERM"))
     if (stopping) await activeInterrupt()
     else {
@@ -1685,7 +1729,11 @@ function runCursor({ turn, sessionId, resume, prompt }) {
       }
       if (ev.type === "system" && ev.subtype === "init") {
         sawInit = true
-        if (typeof ev.model === "string" && ev.model) modelLabel = ev.model
+        if (typeof ev.model === "string" && ev.model) {
+          modelLabel = ev.model
+          const ran = clip(ev.model, 200)
+          queue(() => emit({ t: "model", model: ran }))
+        }
         // The init names the model by its label ("Claude Opus 5.5 1M High"), which may state its window.
         const m = /\b(\d+(?:\.\d+)?)\s*([KM])\b/i.exec(String(ev.model ?? ""))
         const n = m ? Number(m[1]) * (m[2].toUpperCase() === "M" ? 1_000_000 : 1_000) : 0
@@ -1704,6 +1752,12 @@ function runCursor({ turn, sessionId, resume, prompt }) {
         const tool = cursorTool(ev.tool_call)
         const error = tool ? cursorToolError(ev.tool_call) : null
         if (error) queue(() => emit({ t: "tool_error", text: clip(error, 400) }))
+        const shell = ev.tool_call?.shellToolCall
+        if (shell) {
+          const r = shell.result?.success ?? shell.result?.failure
+          const url = shellPrUrl(shell.args?.command, [r?.stdout, r?.stderr, r?.interleavedOutput].filter(Boolean).join("\n"))
+          if (url) queue(() => emit(shellPrEvent(url)))
+        }
       } else if (ev.type === "usage" && ev.usage) {
         // One model call: what it read (cached or not) and wrote is the context now.
         const u = cursorUsageOf(ev.usage)
@@ -1869,6 +1923,10 @@ async function runOpenCode({ turn, sessionId, resume, prompt }) {
           const names = { bash: "Bash", read: "Read", write: "Write", edit: "Edit", apply_patch: "Edit", glob: "Glob", grep: "Grep", webfetch: "WebFetch" }
           queue({ t: "tool", name: names[part.tool] || part.tool, input: clip(clean(JSON.stringify(part.state?.input ?? {})), 400) })
           if (part.state?.status === "error") queue({ t: "tool_error", text: clip(clean(part.state.error || "Tool failed"), 400) })
+          if (part.tool === "bash") {
+            const url = shellPrUrl(part.state?.input?.command, [part.state?.output, part.state?.metadata?.output, part.state?.error].filter((s) => typeof s === "string").join("\n"))
+            if (url) queue(shellPrEvent(url))
+          }
         }
       } else if (ev.type === "error") {
         failure = clean(ev.error?.data?.message || ev.error?.message || ev.error?.name || "OpenCode reported an error")
@@ -2568,12 +2626,24 @@ async function waitForSubtasks(args) {
   const timeout = Math.max(0, Math.min(1800, Math.round(Number(args.timeout_seconds ?? 600)) || 0))
   const deadline = Date.now() + timeout * 1000
   const seen = new Set(readJson(subtasksSeenFile, []))
+  // On this computer the turn gives its slot to its sub-tasks while it waits (parkSlot), and takes one back after.
+  const parks = readJson(path.join(taskDir, "turn.json"), {}).parkOnWait === true
+  let parked = null
   for (;;) {
     const kids = subtaskState().children.filter((c) => !ids || ids.includes(c.id))
-    if (!kids.length) return text(ids ? "None of those are your sub-tasks (yet: a just-started one shows within a few seconds)." : "You have no sub-tasks.")
+    if (!kids.length) {
+      if (parked) await slotBack(parked)
+      return text(ids ? "None of those are your sub-tasks (yet: a just-started one shows within a few seconds)." : "You have no sub-tasks.")
+    }
     const fresh = kids.filter((c) => c.report && !c.report.delivered && !seen.has(c.report.inputId))
     const live = kids.filter((c) => LIVE_SUBTASK.includes(c.status))
     if (!live.length || (any && fresh.length) || Date.now() >= deadline) {
+      if (parked) {
+        // Its slot back first (its sub-tasks or others may hold every one), then the answer as things stand by then.
+        await slotBack(parked)
+        parked = null
+        continue
+      }
       if (fresh.length) {
         fs.writeFileSync(subtasksSeenFile, JSON.stringify([...seen, ...fresh.map((c) => c.report.inputId)].slice(-500)))
         await emit({ t: "subtask_reports_taken", inputIds: fresh.map((c) => c.report.inputId) })
@@ -2585,7 +2655,37 @@ async function waitForSubtasks(args) {
         : `All ${kids.length} have reported.`
       return text([head, "", ...state, ...(reports.length ? ["", "New reports:", "", reports.join("\n\n")] : [])].join("\n"))
     }
+    if (parks && !parked) parked = await parkSlot()
     await sleep(1000)
+  }
+}
+
+/** While a wait waits for its slot back, it asks again this often, so a lost event or file can't hold it for good. */
+const SLOT_BACK_ASK_MS = 30_000
+
+/**
+ * A wait on this computer (turn.json parkOnWait) gives the turn's slot to its sub-tasks: the server stops counting it
+ * against Settings › Local agents until the wait is over (server/tasks.ts parkForSubtasks). Returns the wait's id.
+ */
+async function parkSlot() {
+  const id = `park_${randomUUID().replace(/-/g, "").slice(0, 12)}`
+  await emit({ t: "subtask_wait", id })
+  return id
+}
+
+/** The wait is over: ask for a slot back and hold until the server gives one (slot-<id>.json), in queue order. */
+async function slotBack(id) {
+  const file = path.join(taskDir, `slot-${id}.json`)
+  for (;;) {
+    await emit({ t: "subtask_wait_end", id })
+    const until = Date.now() + SLOT_BACK_ASK_MS
+    while (Date.now() < until) {
+      if (fs.existsSync(file)) {
+        fs.rmSync(file, { force: true })
+        return
+      }
+      await sleep(250)
+    }
   }
 }
 
@@ -2816,16 +2916,17 @@ async function createPullRequest(args) {
   const dirty = (await sh("git", ["status", "--porcelain"])).stdout.trim()
   if (dirty) return text(`You have uncommitted changes:\n${clip(dirty, 1500)}\nCommit them first.`, true)
 
+  const gh = githubApi(token)
+  const ghOwner = slug.split("/")[0]
+
   const push = await sh("git", ["push", "-u", "origin", branch])
   if (push.code !== 0) return text(`git push failed:\n${clip(push.stderr || push.stdout, 2000)}`, true)
 
-  const gh = githubApi(token)
   try {
     const { body, notes } = await hostArtifacts(gh, slug, String(args.body ?? ""))
     const fields = { title: String(args.title), body }
-    const owner = slug.split("/")[0]
-    const open = await gh("GET", `/repos/${slug}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`)
-    let pr = Array.isArray(open) ? open[0] : null
+    const open = await gh("GET", `/repos/${slug}/pulls?state=open&head=${encodeURIComponent(`${ghOwner}:${branch}`)}`)
+    let pr = Array.isArray(open) ? (open[0] ?? null) : null
     let created = false
     if (pr) {
       // Calling it again updates the PR: the new title and body replace the old ones.

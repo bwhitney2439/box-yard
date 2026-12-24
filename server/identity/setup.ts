@@ -185,7 +185,7 @@ export function runningTask(store: Store, projectId: string): Task | undefined {
 
 /**
  * assign_identity, the import's projects and Settings › Identities: give a project an identity, or refuse (409 while a
- * turn of it runs, 400 when its runner doesn't fit). The caller broadcasts the project and schedules when `changed`.
+ * turn of it runs, 400 when its runner doesn't fit). The caller broadcasts the project when `changed`.
  */
 export function assignChecked(ids: Identities, store: Store, p: Project, identityId: string): { changed: boolean; line: string } {
   const i = ids.require(identityId)

@@ -55,13 +55,11 @@ const tasks: { id: string; projectId: string }[] = []
 db.transaction(() => {
   const p = db.prepare("INSERT INTO projects (id, name, repo, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
   for (const id of projects) p.run(id, id.replace("prj_", ""), `owner/${id}`, start, start)
-  const s = db.prepare("INSERT INTO schedules (id, project_id, name, cron, timezone, prompt, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-  for (let i = 0; i < 4; i++) s.run(`sch_bench${i}x`, projects[i]!, `Nightly ${i}`, "0 3 * * *", "UTC", "run", start, start)
-  const t = db.prepare("INSERT INTO tasks (id, project_id, title, prompt, status, session_id, schedule_id, created_at, updated_at, last_active_at) VALUES (?, ?, ?, ?, 'done', ?, ?, ?, ?, ?)")
+  const t = db.prepare("INSERT INTO tasks (id, project_id, title, prompt, status, session_id, created_at, updated_at, last_active_at) VALUES (?, ?, ?, ?, 'done', ?, ?, ?, ?)")
   for (let i = 0; i < days * 30; i++) {
     const projectId = projects[i % projects.length]!
     const id = `task_bench${String(i).padStart(6, "0")}`
-    t.run(id, projectId, `Task ${i}`, "do it", `ses_t${i}`, i % 9 === 0 ? `sch_bench${i % 4}x` : null, start, start, start)
+    t.run(id, projectId, `Task ${i}`, "do it", `ses_t${i}`, start, start, start)
     tasks.push({ id, projectId })
   }
 })()

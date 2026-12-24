@@ -33,13 +33,14 @@ import { RUNPOD_CLOUDS, RUNPOD_MACHINE_LIMITS, shortGpu, type ProjectGpuMachine,
 import { GpuTypePicker } from "./GpuTypePicker"
 import { VastGpuPicker } from "./VastSettings"
 import { DaytonaGpuPicker } from "./DaytonaSettings"
-import { DEFAULT_GPU_PROVIDER, GPU_DEFAULT_PATH, GPU_POD_NOUN, GPU_POD_NOUNS, GPU_PROVIDERS, GPU_PROVIDER_LABEL, GPU_SETTINGS_PATH, effectiveGpuProvider, type GpuProvider } from "../../../shared/gpu"
+import { DEFAULT_GPU_PROVIDER, GPU_DEFAULT_PATH, GPU_POD_NOUN, GPU_POD_NOUNS, GPU_PROVIDER_LABEL, GPU_SETTINGS_PATH, effectiveGpuProvider, type GpuProvider } from "../../../shared/gpu"
 import { daytonaGpuLabel, daytonaMachine } from "../../../shared/daytona"
 import { CLOUD_HELP, CLOUD_OPTION } from "./RunPodSettings"
 import { DEFAULT_NOTE_BUDGET, NOTE_BUDGET_LIMITS } from "../../../shared/notes"
-import { LOCAL_UNSANDBOXED, RUNNERS, RUNNER_LABEL, RUNNER_PHRASE, type Runner } from "../../../shared/runner"
+import { LOCAL_UNSANDBOXED, RUNNER_LABEL, RUNNER_PHRASE, type Runner } from "../../../shared/runner"
+import { useGpuClouds, useHarnesses, useRunners } from "../lib/plugins"
 import { DOCKERFILE_TEMPLATE, type ProjectDocker } from "../../../shared/docker"
-import { AGENT_CLIS, AGENT_CLI_LABEL, DEFAULT_AGENT_CLI, type AgentCli } from "../../../shared/agentCli"
+import { AGENT_CLI_LABEL, DEFAULT_AGENT_CLI, type AgentCli } from "../../../shared/agentCli"
 import { confirmDialog } from "../lib/confirm"
 import { refusedByBrowser } from "../lib/settingsValidation"
 import { PROJECT_COLORS, projectColors, type ProjectColor } from "../../../shared/projectColors"
@@ -116,6 +117,7 @@ function ProjectBoxSettings(p: {
   const setM = (patch: Partial<MachineDraft>) => p.setMachine({ ...m, ...patch })
   // The cloud its new pods come from: its own pick, else Settings › Box providers › Default GPU cloud.
   const globalCloud = settings.data?.settings.gpuProvider ?? DEFAULT_GPU_PROVIDER
+  const clouds = useGpuClouds(m.provider || null)
   const provider = effectiveGpuProvider(m.provider || null, globalCloud)
   const onVast = provider === "vast"
   const onDaytona = provider === "daytona"
@@ -258,7 +260,7 @@ function ProjectBoxSettings(p: {
             data-testid="project-gpu-provider"
           >
             <option value="">Global: {GPU_PROVIDER_LABEL[globalCloud]}</option>
-            {GPU_PROVIDERS.map((c) => (
+            {clouds.map((c) => (
               <option key={c} value={c}>
                 {GPU_PROVIDER_LABEL[c]}
               </option>
@@ -698,7 +700,7 @@ function ProjectIconPicker({
 
 /**
  * The project's Captain icon (shared/captainIcons.ts): one picked here, or Use default, which is the project's image if
- * it has one, else Settings › Coordinator › Captain icon. Under it, which one the Captain shows as the form stands, and
+ * it has one, else Settings › Captains › Captain icon. Under it, which one the Captain shows as the form stands, and
  * why. Places that show the project itself keep its image either way.
  */
 function ProjectCaptainIconField({
@@ -727,8 +729,8 @@ function ProjectCaptainIconField({
   const globalName = captainIconInfo(global)?.label ?? "Captain's cap"
   const shows = pending ? "Once you save, its Captain shows" : "Its Captain shows"
   const settings = (
-    <SettingsLink section="orchestrator" testId="project-captain-icon-settings">
-      Settings › Coordinator
+    <SettingsLink section="captains" testId="project-captain-icon-settings">
+      Settings › Captains
     </SettingsLink>
   )
   const fallback: CaptainIconDefault = image
@@ -996,6 +998,9 @@ function ProjectSettingsForm({
   const [machineLabel, setMachineLabel] = useState(project.machineLabel ?? "")
   // "" follows Settings › Box agents › Agent.
   const [agentCli, setAgentCli] = useState<AgentCli | "">(project.agentCli ?? "")
+  // Only what the owner added (Settings › Plugins), plus what the project already has.
+  const runners = useRunners(project.runner ?? "box")
+  const harnesses = useHarnesses(project.agentCli)
   const [boxSize, setBoxSize] = useState<BoxSize | "">(project.boxSize ?? "")
   const [partialClone, setPartialClone] = useState<"" | "on" | "off">(project.partialClone === null ? "" : project.partialClone ? "on" : "off")
   const [pushAtTurnEnd, setPushAtTurnEnd] = useState<"" | "on" | "off">(project.pushAtTurnEnd === null ? "" : project.pushAtTurnEnd ? "on" : "off")
@@ -1258,7 +1263,7 @@ function ProjectSettingsForm({
             <div className="space-y-2">
               <StackedField label="Runs on" changed={changed("runner")} hint={<>{runsOn[runner]}{runner !== (project.runner ?? "box") && " Its tasks move over when nothing would be lost."}</>}>
                 <Select className="w-full @md:w-80" value={runner} onChange={(e) => setRunner(e.target.value as Runner)} data-testid="project-runner">
-                  {RUNNERS.map((r) => (
+                  {runners.map((r) => (
                     <option
                       key={r}
                       value={r}
@@ -1320,7 +1325,7 @@ function ProjectSettingsForm({
               <StackedField label="Agent" changed={changed("agentCli")} hint="The coding agent its new tasks run on. Tasks it already has keep theirs.">
                 <Select className="w-full @md:w-80" value={agentCli} onChange={(e) => setAgentCli(e.target.value as AgentCli | "")} data-testid="project-agent-cli">
                   <option value="">Settings default ({AGENT_CLI_LABEL[defaultAgentCli]})</option>
-                  {AGENT_CLIS.map((c) => (
+                  {harnesses.map((c) => (
                     <option key={c} value={c}>
                       {AGENT_CLI_LABEL[c]}
                     </option>
@@ -1431,7 +1436,7 @@ function ProjectSettingsForm({
                 id="project-auto-done-on-merge"
                 label="Done when its PR merges"
                 help="On: when a task's pull request merges and its turn is over, it moves to done and its workspace is archived, as Mark done would."
-                more={<>A task with queued messages or another open PR stays, and one set to stay open in its details (ⓘ) always does. Default: Done when its PR merges in <SettingsLink section="orchestrator">Settings › Coordinator</SettingsLink>.</>}
+                more={<>A task with queued messages, another open PR or a sub-task whose own PR isn't merged yet stays, and one set to stay open in its details (ⓘ) always does. Default: Done when its PR merges in <SettingsLink section="agents">Settings › Tasks and sub-tasks</SettingsLink>.</>}
                 changed={changed("autoDoneOnMerge")}
               >
                 <Select id="project-auto-done-on-merge" className="w-full" value={autoDoneOnMerge} onChange={(e) => setAutoDoneOnMerge(e.target.value as "" | "on" | "off")} data-testid="project-auto-done-on-merge">
@@ -1444,7 +1449,7 @@ function ProjectSettingsForm({
                 id="project-close-issues-on-merge"
                 label="Close the issues it names"
                 help="On: when a task's pull request merges into a branch other than the repo's default (an epic branch), Box Yard closes the open issues of this repo it names with Fixes, Closes or Resolves #N, and comments with a link to the PR."
-                more={<>GitHub already does this for the default branch. Default: Close the issues it names in <SettingsLink section="orchestrator">Settings › Coordinator</SettingsLink>.</>}
+                more={<>GitHub already does this for the default branch. Default: Close the issues it names in <SettingsLink section="agents">Settings › Tasks and sub-tasks</SettingsLink>.</>}
                 changed={changed("closeIssuesOnMerge")}
               >
                 <Select id="project-close-issues-on-merge" className="w-full" value={closeIssuesOnMerge} onChange={(e) => setCloseIssuesOnMerge(e.target.value as "" | "on" | "off")} data-testid="project-close-issues-on-merge">
@@ -1457,7 +1462,7 @@ function ProjectSettingsForm({
           </ProjectPanel>
           <ProjectPanel section="notes" open={tab === "notes"}>
             <div>
-              <Row id="project-notes-max" label="Max notes" help={<>This project's own notes budget for agents' prompts. Blank: {defaults?.notesMaxCount ?? DEFAULT_NOTE_BUDGET.maxNotes} (Max notes in <SettingsLink section="orchestrator">Settings › Coordinator</SettingsLink>).</>} changed={changed("notesMax")}>
+              <Row id="project-notes-max" label="Max notes" help={<>This project's own notes budget for agents' prompts. Blank: {defaults?.notesMaxCount ?? DEFAULT_NOTE_BUDGET.maxNotes} (Max notes in <SettingsLink section="projects">Settings › Projects</SettingsLink>).</>} changed={changed("notesMax")}>
                 <input
                   id="project-notes-max"
                   type="number"

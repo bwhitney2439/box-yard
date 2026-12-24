@@ -23,7 +23,6 @@ export const BOOT_PATHS = [
   "/api/agent-settings",
   "/api/settings",
   "/api/notifications?limit=50",
-  "/api/schedules",
   "/api/artifacts",
   "/api/boxes",
 ] as const

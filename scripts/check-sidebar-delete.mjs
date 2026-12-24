@@ -15,7 +15,7 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright-c
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH })
 const now = Date.now()
 const project = { id: "prj_example", name: "Example release", repo: null, description: "", notes: [], envKeys: [], baseBranch: "main", runner: "box", identityId: "idn_default", gpuMachine: { gpuTypes: null, cloud: null, minRamGb: null, minVcpus: null }, docker: { image: null, dockerfile: null }, createdAt: now, color: null }
-const task = (id, title, extra = {}) => ({ id, projectId: project.id, title, status: "idle", prompt: "", prUrl: null, prState: null, prMergedAt: null, previews: [], waitFor: [], question: null, error: null, scheduleId: null, outcome: null, turnCount: 1, pendingCount: 0, turnStartedAt: null, parentTaskId: null, createdAt: now - 60_000, updatedAt: now - 60_000, ...extra })
+const task = (id, title, extra = {}) => ({ id, projectId: project.id, title, status: "idle", prompt: "", prUrl: null, prState: null, prMergedAt: null, previews: [], waitFor: [], question: null, error: null, outcome: null, turnCount: 1, pendingCount: 0, turnStartedAt: null, parentTaskId: null, createdAt: now - 60_000, updatedAt: now - 60_000, ...extra })
 const tasks = Array.from({ length: 13 }, (_, i) => task(`task_level${String(i).padStart(2, "0")}`, i ? `Review example step ${i}` : "Plan the example release", { parentTaskId: i ? `task_level${String(i - 1).padStart(2, "0")}` : null }))
 tasks.push(...Array.from({ length: 20 }, (_, i) => task(`task_extra${String(i).padStart(2, "0")}`, `Example follow-up ${i + 1}`)))
 const results = []

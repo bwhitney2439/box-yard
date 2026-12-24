@@ -16,7 +16,7 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright-c
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH })
 const now = Date.now()
 const project = { id: "prj_example", name: "Example app", repo: "acme/example-app", description: "", notes: [], envKeys: [], baseBranch: "main", runner: "box", identityId: "idn_default", gpuMachine: { gpuTypes: null, cloud: null, minRamGb: null, minVcpus: null }, docker: { image: null, dockerfile: null }, createdAt: now, color: null }
-const task = (id, title, extra = {}) => ({ id, projectId: project.id, title, status: "idle", prompt: "", prUrl: null, prState: null, prMergedAt: null, previews: [], waitFor: [], question: null, error: null, scheduleId: null, outcome: null, turnCount: 1, pendingCount: 0, currentTurnId: null, parentTaskId: null, createdAt: now - 60_000, updatedAt: now - 60_000, ...extra })
+const task = (id, title, extra = {}) => ({ id, projectId: project.id, title, status: "idle", prompt: "", prUrl: null, prState: null, prMergedAt: null, previews: [], waitFor: [], question: null, error: null, outcome: null, turnCount: 1, pendingCount: 0, currentTurnId: null, parentTaskId: null, createdAt: now - 60_000, updatedAt: now - 60_000, ...extra })
 const audit = task("task_audit01", "Security audit", { status: "pr_ready", prUrl: "https://github.com/acme/example-app/pull/18", prState: "open" })
 const child = task("task_audit02", "Review dependencies", { status: "done", parentTaskId: audit.id, prUrl: "https://github.com/acme/example-app/pull/17", prState: "merged", prMergedAt: now })
 const tasks = [audit, child, task("task_audit03", "Check the example server", { status: "done", parentTaskId: audit.id })]

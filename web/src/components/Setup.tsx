@@ -3,14 +3,17 @@
 import { useEffect, useId, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react"
 import { Check, Cloud, Container, Copy, Cpu, KeyRound, Laptop, Minus, Play, RefreshCw, Server, ShieldAlert, Undo2, X } from "lucide-react"
 import { useAgentSettings, useCheckLocal, useSaveCredentials, useSaveRunnerChoice, useSaveSettings, useSettings, useSetup, useTestCredential } from "../lib/queries"
-import { AppLink, Button, LineIcon, NewTabLink, TimeAgo, cx, inputClass } from "./ui"
+import { AppLink, Button, LineIcon, NewTabLink, Select, TimeAgo, cx, inputClass } from "./ui"
 import { Loading } from "./Loading"
 import { MoreLogins } from "./MoreLogins"
+import { AGENT_CLI_LABEL, type AgentCli } from "../../../shared/agentCli"
 import type { LoginHarness } from "../../../shared/agentLogins"
 import { ownerNameProblem } from "../lib/settingsValidation"
 import { localFlag } from "../lib/localFlag"
-import { Panel, Row, SourceHint } from "./SettingsBlocks"
-import { SearchHighlight } from "../lib/settingsSearch"
+import { Panel, Row, SettingsLink, SourceHint, StackedField } from "./SettingsBlocks"
+import { OnboardingPlugins } from "./Plugins"
+import { defaultProviderAdded, has, type PluginId } from "../../../shared/plugins"
+import { SearchHighlight, useSettingsSearching } from "../lib/settingsSearch"
 import { useDraft, useInSettingsDraft } from "../lib/settingsDraft"
 import type { SettingsSection } from "../lib/settingsNav"
 import {
@@ -26,7 +29,7 @@ import {
   type LocalTool,
   type SetupStatus,
 } from "../../../shared/setup"
-import { LOCAL_UNSANDBOXED, SETUP_RUNNERS, type DefaultProvider } from "../../../shared/runner"
+import { DEFAULT_PROVIDERS, LOCAL_UNSANDBOXED, SETUP_RUNNERS, type DefaultProvider } from "../../../shared/runner"
 import { LoginLimitsLine } from "./LoginLimits"
 import { NO_AUTOFILL, SecretInput } from "./SecretInput"
 
@@ -698,12 +701,19 @@ function OwnerNameField({ id }: { id: string }) {
   )
 }
 
-/** The first-run card: where agents run, then what that needs, in order, then the optional bits. */
+/**
+ * The first-run card: which harnesses and box providers to use (nothing is shown until added), then where agents run
+ * among the added ones, then what each added one needs, in order, then the optional bits.
+ */
 export function SetupCard({ status, className }: { status: SetupStatus; className?: string }) {
   const id = useId()
   const owner = useAgentSettings().data?.sources.ownerName
   const set = (k: CredentialKey) => status.credentials[k].state === "set"
-  const choice = status.runner.choice
+  const plugins = status.plugins
+  const chosen = plugins.chosen
+  const added = (p: PluginId) => has(plugins, p)
+  const providers = DEFAULT_PROVIDERS.filter((p) => defaultProviderAdded(plugins, p))
+  const choice = status.runner.provider
   const local = choice === "local"
   const localReady = Boolean(status.local?.tools.every((t) => t.found || !LOCAL_TOOL_INFO[t.key].required))
   const computerLogin = local && status.local?.claudeLogin === true
@@ -717,72 +727,111 @@ export function SetupCard({ status, className }: { status: SetupStatus; classNam
       : local && status.local?.claudeLogin === false
         ? "This computer's claude isn't signed in: run claude in a terminal and log in, then check again, or paste a token below."
         : undefined
+  const gpuKeys = (["runpod", "vast", "daytona"] as const).filter(added)
+  const GPU_KEY = { runpod: "runpodApiKey", vast: "vastApiKey", daytona: "daytonaApiKey" } as const
   let n = 0
   return (
     <div className={cx("scroll-thin min-h-0 flex-1 overflow-y-auto", className)} data-testid="setup-card">
       <div className="space-y-1.5 pt-8 pb-6 sm:pt-12">
         <h2 className="text-lg font-semibold text-zinc-50">Set up Box Yard</h2>
         <p className="text-sm leading-relaxed text-zinc-400">
-          {choice === null
-            ? "Pick where your agents run, sign in to Claude, and the Coordinator is ready."
+          {!chosen
+            ? "Start by adding the coding agents you use and where they should run. Box Yard shows only what you add, and you can change it any time in Settings › Plugins."
             : local
               ? "Agents run on this computer, so there's no Upstash account to set up."
               : choice === "docker"
                 ? "Agents run in Docker containers on this computer, so there's no Upstash account to set up."
-                : status.boxes.required
-                ? "Two keys and the Coordinator is ready."
-                : "One key and the Coordinator is ready."}{" "}
-          Keys stay on this server: the browser never sees them again.
+                : "A few keys and the Coordinator is ready."}{" "}
+          {chosen && "Keys stay on this server: the browser never sees them again."}
         </p>
       </div>
       <ol className="space-y-3">
-        <Step
-          n={++n}
-          done={choice !== null}
-          title="Where agents run"
-          help={
-            installDefault && choice === installDefault
-              ? `${runnerTitle(installDefault)} is the default, so there's nothing to pick. You can change it here or later in Settings › Box providers; each project can also pick its own.`
-              : "You can change this later in Settings › Box providers. Each project can also pick its own."
-          }
-        >
-          <RunnerChoice status={status} />
+        <Step n={++n} done={chosen} title="Harnesses and box providers" help={chosen ? undefined : "Pick at least one of Claude Code or Codex (the Coordinator runs on it) and one place agents run."}>
+          <OnboardingPlugins />
         </Step>
-        {local && (
+        {chosen && providers.length > 1 && (
+          <Step
+            n={++n}
+            done={choice !== null}
+            title="Where new projects run"
+            help={
+              installDefault && choice === installDefault
+                ? `${runnerTitle(installDefault)} is the default. You can change it here or later in Settings › Box providers; each project can also pick its own.`
+                : "You can change this later in Settings › Box providers. Each project can also pick its own."
+            }
+          >
+            <RunnerChoice status={status} choices={providers} />
+          </Step>
+        )}
+        {chosen && local && (
           <Step n={++n} done={localReady} title="This computer" help="What local agents use here. Install anything missing, then check again.">
             <LocalPrereqs status={status} />
           </Step>
         )}
-        {choice === "box" && status.boxes.required && (
-          <Step n={++n} done={set("upstashBoxApiKey")} title={CREDENTIAL_INFO.upstashBoxApiKey.label} help={<CredentialHelp k="upstashBoxApiKey" />}>
+        {chosen && added("upstash") && (
+          <Step
+            n={++n}
+            done={set("upstashBoxApiKey")}
+            title={CREDENTIAL_INFO.upstashBoxApiKey.label}
+            tag={choice === "box" && status.boxes.required ? undefined : "Optional"}
+            help={<CredentialHelp k="upstashBoxApiKey" />}
+          >
             <CredentialField k="upstashBoxApiKey" status={status.credentials.upstashBoxApiKey} id={`${id}-box`} />
           </Step>
         )}
-        <Step
-          n={++n}
-          done={status.claude.state === "set"}
-          title="Claude"
-          tag={computerLogin ? "Optional" : undefined}
-          help={claudeHelp}
-        >
-          <ClaudeChoice status={status} id={`${id}-claude`} />
-        </Step>
-        {status.codex?.required && (
+        {chosen && added("claude") && (
+          <Step n={++n} done={status.claude.state === "set"} title="Claude" tag={computerLogin ? "Optional" : undefined} help={claudeHelp}>
+            <ClaudeChoice status={status} id={`${id}-claude`} />
+          </Step>
+        )}
+        {chosen && added("codex") && (
           <Step
             n={++n}
             done={status.codex.state === "set"}
             title="Codex"
-            help={status.local?.codexLogin === true ? "Signed in with this computer's codex login. A login here is only needed to use a different account." : "The Coordinator runs on Codex (Settings › Coordinator), so it needs a Codex login."}
+            tag={status.codex.required ? undefined : "Optional"}
+            help={
+              status.local?.codexLogin === true
+                ? "Signed in with this computer's codex login. A login here is only needed to use a different account."
+                : status.codex.required
+                  ? "The Coordinator runs on Codex (Settings › Coordinator), so it needs a Codex login."
+                  : "For agents set to run on Codex."
+            }
           >
             <CodexChoice status={status} id={`${id}-codex`} />
           </Step>
         )}
-        <Step n={++n} done={set("githubToken")} title={CREDENTIAL_INFO.githubToken.label} tag="Recommended" help={<CredentialHelp k="githubToken" />}>
-          <CredentialField k="githubToken" status={status.credentials.githubToken} id={`${id}-gh`} />
-        </Step>
-        <Step n={++n} done={owner !== undefined && owner !== "default"} title="Your name" tag="Optional" help={'What the Coordinator, Captains and agents call you. Without a name, they use “the owner”. Change it later in Settings › Box agents.'}>
-          <OwnerNameField id={`${id}-owner`} />
-        </Step>
+        {chosen && added("cursor") && (
+          <Step n={++n} done={status.cursor.state === "set"} title={CREDENTIAL_INFO.cursorApiKey.label} tag="Optional" help={<CredentialHelp k="cursorApiKey" />}>
+            <CredentialField k="cursorApiKey" status={status.credentials.cursorApiKey ?? UNSET} id={`${id}-cursor`} />
+          </Step>
+        )}
+        {chosen && added("opencode") && (
+          <Step n={++n} done={set("opencodeAuthJson") || status.local?.opencodeLogin === true} title={CREDENTIAL_INFO.opencodeAuthJson.label} tag="Optional" help={<CredentialHelp k="opencodeAuthJson" />}>
+            <CredentialField k="opencodeAuthJson" status={status.credentials.opencodeAuthJson ?? UNSET} id={`${id}-opencode`} />
+          </Step>
+        )}
+        {chosen &&
+          gpuKeys.map((g) => (
+            <Step key={g} n={++n} done={set(GPU_KEY[g])} title={CREDENTIAL_INFO[GPU_KEY[g]].label} help={<CredentialHelp k={GPU_KEY[g]} />}>
+              <CredentialField k={GPU_KEY[g]} status={status.credentials[GPU_KEY[g]] ?? UNSET} id={`${id}-${g}`} />
+            </Step>
+          ))}
+        {chosen && added("ssh") && (
+          <Step n={++n} done={false} title="SSH machines" tag="Optional" help="Add the computers agents may run on, with how Box Yard reaches them over SSH.">
+            <SettingsLink section="machines">Open Settings › SSH machines</SettingsLink>
+          </Step>
+        )}
+        {chosen && (
+          <Step n={++n} done={set("githubToken")} title={CREDENTIAL_INFO.githubToken.label} tag="Recommended" help={<CredentialHelp k="githubToken" />}>
+            <CredentialField k="githubToken" status={status.credentials.githubToken} id={`${id}-gh`} />
+          </Step>
+        )}
+        {chosen && (
+          <Step n={++n} done={owner !== undefined && owner !== "default"} title="Your name" tag="Optional" help={'What the Coordinator, Captains and agents call you. Without a name, they use “the owner”. Change it later in Settings › Shared settings.'}>
+            <OwnerNameField id={`${id}-owner`} />
+          </Step>
+        )}
       </ol>
       {status.restart.map((r) => (
         <p key={r} className="mt-4 rounded-lg border border-amber-900/40 bg-amber-950/30 px-3 py-2 text-xs leading-relaxed text-amber-200">
@@ -793,7 +842,7 @@ export function SetupCard({ status, className }: { status: SetupStatus; classNam
         <Button type="button" variant="ghost" size="sm" onClick={() => setSetupSkipped(true)}>
           Skip for now
         </Button>
-        <p className="text-xs text-zinc-600">Find these fields again in Settings › Credentials and Box providers.</p>
+        <p className="text-xs text-zinc-600">Find these again in Settings › Plugins, Credentials and Box providers.</p>
       </div>
     </div>
   )
@@ -875,9 +924,17 @@ function GitAuthorField({ id }: { id: string }) {
   )
 }
 
+const CREDENTIAL_HARNESSES = ["claude", "codex", "cursor", "opencode"] as const satisfies readonly AgentCli[]
+
 export function CredentialsPanel({ fid }: { fid: (k: string) => string }) {
   const setup = useSetup()
   const s = setup.data
+  const [picked, setHarness] = useState<(typeof CREDENTIAL_HARNESSES)[number]>("claude")
+  const searching = useSettingsSearching()
+  // Only the harnesses the owner added (Settings › Plugins) have credentials here.
+  const harnesses = CREDENTIAL_HARNESSES.filter((h) => has(s?.plugins, h))
+  const harness = harnesses.includes(picked) ? picked : harnesses[0]
+  const shown = (h: AgentCli) => harnesses.includes(h) && (searching || harness === h)
   return (
     <Panel section="credentials">
       {!s ? (
@@ -886,17 +943,78 @@ export function CredentialsPanel({ fid }: { fid: (k: string) => string }) {
         <>
           <AuthorFallbackNotice status={s} />
           {s.mock && <p className="mb-4 text-xs text-zinc-500">Mock mode: nothing here is needed, and nothing calls a real service.</p>}
-          {(["claudeOauthToken", "anthropicApiKey", "githubToken"] as const).map((k) => (
-            <Row key={k} id={fid(`cred-${k}`)} label={CREDENTIAL_INFO[k].label} help={<CredentialHelp k={k} />}>
-              <CredentialField k={k} status={s.credentials[k]} id={fid(`cred-${k}`)} />
-            </Row>
-          ))}
-          {s.credentials.claudeOauthToken.state === "set" && s.credentials.anthropicApiKey.state === "set" && (
-            <p className="mt-2 text-xs text-zinc-500">Both Claude credentials are set, so Claude Code uses the API key.</p>
+          {!searching && harnesses.length === 0 && (
+            <p className="mb-4 text-xs leading-relaxed text-zinc-400" data-testid="no-harnesses">
+              No harness is added yet. Add Claude Code, Codex, Cursor or OpenCode in <SettingsLink section="plugins">Settings › Plugins</SettingsLink>.
+            </p>
           )}
-          <LoginLimitsLine scope="settings" harness="claude" className="mt-2" />
-          <Row id={fid("logins-claude")} label="More Claude logins" help={<MoreLoginsHelp harness="claude" />}>
-            <MoreLogins harness="claude" id={fid("logins-claude")} />
+          {!searching && harnesses.length > 0 && (
+            <div className="mb-4 max-w-xs">
+              <StackedField label="Harness">
+                <Select className="w-full" value={harness} onChange={(e) => setHarness(e.target.value as typeof picked)} data-testid="credential-harness">
+                  {harnesses.map((key) => <option key={key} value={key}>{AGENT_CLI_LABEL[key]}</option>)}
+                </Select>
+              </StackedField>
+            </div>
+          )}
+          {/* Hide inactive controls without unmounting their drafts or login checks. Search can still find every field. */}
+          <div hidden={!shown("claude")}>
+            {(["claudeOauthToken", "anthropicApiKey"] as const).map((k) => (
+              <Row key={k} id={fid(`cred-${k}`)} label={CREDENTIAL_INFO[k].label} help={<CredentialHelp k={k} />}>
+                <CredentialField k={k} status={s.credentials[k]} id={fid(`cred-${k}`)} />
+              </Row>
+            ))}
+            <div data-settings-context>
+              {s.credentials.claudeOauthToken.state === "set" && s.credentials.anthropicApiKey.state === "set" && (
+                <p className="mt-2 text-xs text-zinc-500">Both Claude credentials are set, so Claude Code uses the API key.</p>
+              )}
+              <LoginLimitsLine scope="settings" harness="claude" className="mt-2" />
+            </div>
+            <Row id={fid("logins-claude")} label="More Claude logins" help={<MoreLoginsHelp harness="claude" />}>
+              <MoreLogins harness="claude" id={fid("logins-claude")} />
+            </Row>
+          </div>
+          <div hidden={!shown("codex")}>
+            <p data-settings-context className="mb-4 text-xs leading-relaxed text-zinc-500" data-testid="codex-credentials-intro">
+              {s.codex?.required
+                ? "The Coordinator runs on Codex, so it needs one of these."
+                : "Only for agents set to run on Codex: the Coordinator, the Captains or a project's agents."}{" "}
+              {s.local?.codexLogin === true && "Agents on this computer can use its codex login; boxes and containers need one of these."}
+            </p>
+            {(["codexAuthJson", "codexApiKey"] as const).map((k) => (
+              <Row key={k} id={fid(`cred-${k}`)} label={CREDENTIAL_INFO[k].label} help={<CredentialHelp k={k} />}>
+                <CredentialField k={k} status={s.credentials[k] ?? UNSET} id={fid(`cred-${k}`)} />
+              </Row>
+            ))}
+            <div data-settings-context>
+              {s.credentials.codexAuthJson?.state === "set" && s.credentials.codexApiKey?.state === "set" && (
+                <p className="mt-2 text-xs text-zinc-500" data-testid="codex-both">
+                  {CODEX_BOTH}
+                </p>
+              )}
+              <LoginLimitsLine scope="settings" harness="codex" className="mt-2" />
+            </div>
+            <Row id={fid("logins-codex")} label="More Codex logins" help={<MoreLoginsHelp harness="codex" />}>
+              <MoreLogins harness="codex" id={fid("logins-codex")} />
+            </Row>
+          </div>
+          <div hidden={!shown("cursor")}>
+            <p data-settings-context className="mb-4 text-xs leading-relaxed text-zinc-500" data-testid="cursor-credentials-intro">
+              Only for agents set to run on Cursor (a project's Agent, or Settings › Tasks and sub-tasks). {s.local?.cursorLogin === true ? "Agents on this computer can use its cursor-agent login; boxes and containers need this key." : "Boxes and containers need this key."}
+            </p>
+            <Row id={fid("cred-cursorApiKey")} label={CREDENTIAL_INFO.cursorApiKey.label} help={<CredentialHelp k="cursorApiKey" />}>
+              <CredentialField k="cursorApiKey" status={s.credentials.cursorApiKey ?? UNSET} id={fid("cred-cursorApiKey")} />
+            </Row>
+          </div>
+          <div hidden={!shown("opencode")}>
+            <p data-settings-context className="mb-4 text-xs leading-relaxed text-zinc-500">Task agents on OpenCode 1.19.5 use provider API logins. OAuth and manager chats are not supported. Test validates the JSON format without contacting a model provider.</p>
+            <Row id={fid("cred-opencodeAuthJson")} label={CREDENTIAL_INFO.opencodeAuthJson.label} help={<CredentialHelp k="opencodeAuthJson" />}>
+              <CredentialField k="opencodeAuthJson" status={s.credentials.opencodeAuthJson ?? UNSET} id={fid("cred-opencodeAuthJson")} />
+            </Row>
+          </div>
+          <h4 data-settings-context className="mt-4 mb-3 border-t border-zinc-900 pt-4 text-sm font-semibold text-zinc-100">GitHub and Git</h4>
+          <Row id={fid("cred-githubToken")} label={CREDENTIAL_INFO.githubToken.label} help={<CredentialHelp k="githubToken" />}>
+            <CredentialField k="githubToken" status={s.credentials.githubToken} id={fid("cred-githubToken")} />
           </Row>
           <Row
             id={fid("git-author")}
@@ -909,39 +1027,6 @@ export function CredentialsPanel({ fid }: { fid: (k: string) => string }) {
             }
           >
             <GitAuthorField id={fid("git-author")} />
-          </Row>
-          <h4 className="mt-6 border-t border-zinc-900 pt-5 text-sm font-semibold text-zinc-100">Codex</h4>
-          <p className="mt-1 mb-4 text-xs leading-relaxed text-zinc-500" data-testid="codex-credentials-intro">
-            {s.codex?.required
-              ? "The Coordinator runs on Codex, so it needs one of these."
-              : "Only for agents set to run on Codex: the Coordinator, the Captains or a project's agents."}{" "}
-            {s.local?.codexLogin === true && "Agents on this computer can use its codex login; boxes and containers need one of these."}
-          </p>
-          {(["codexAuthJson", "codexApiKey"] as const).map((k) => (
-            <Row key={k} id={fid(`cred-${k}`)} label={CREDENTIAL_INFO[k].label} help={<CredentialHelp k={k} />}>
-              <CredentialField k={k} status={s.credentials[k] ?? UNSET} id={fid(`cred-${k}`)} />
-            </Row>
-          ))}
-          {s.credentials.codexAuthJson?.state === "set" && s.credentials.codexApiKey?.state === "set" && (
-            <p className="mt-2 text-xs text-zinc-500" data-testid="codex-both">
-              {CODEX_BOTH}
-            </p>
-          )}
-          <LoginLimitsLine scope="settings" harness="codex" className="mt-2" />
-          <Row id={fid("logins-codex")} label="More Codex logins" help={<MoreLoginsHelp harness="codex" />}>
-            <MoreLogins harness="codex" id={fid("logins-codex")} />
-          </Row>
-          <h4 className="mt-6 border-t border-zinc-900 pt-5 text-sm font-semibold text-zinc-100">Cursor</h4>
-          <p className="mt-1 mb-4 text-xs leading-relaxed text-zinc-500" data-testid="cursor-credentials-intro">
-            Only for agents set to run on Cursor (a project's Agent, or Settings › Box agents). {s.local?.cursorLogin === true ? "Agents on this computer can use its cursor-agent login; boxes and containers need this key." : "Boxes and containers need this key."}
-          </p>
-          <Row id={fid("cred-cursorApiKey")} label={CREDENTIAL_INFO.cursorApiKey.label} help={<CredentialHelp k="cursorApiKey" />}>
-            <CredentialField k="cursorApiKey" status={s.credentials.cursorApiKey ?? UNSET} id={fid("cred-cursorApiKey")} />
-          </Row>
-          <h4 className="mt-6 border-t border-zinc-900 pt-5 text-sm font-semibold text-zinc-100">OpenCode</h4>
-          <p className="mt-1 mb-4 text-xs leading-relaxed text-zinc-500">Task agents on OpenCode 1.19.5 use provider API logins. OAuth and manager chats are not supported. Test validates the JSON format without contacting a model provider.</p>
-          <Row id={fid("cred-opencodeAuthJson")} label={CREDENTIAL_INFO.opencodeAuthJson.label} help={<CredentialHelp k="opencodeAuthJson" />}>
-            <CredentialField k="opencodeAuthJson" status={s.credentials.opencodeAuthJson ?? UNSET} id={fid("cred-opencodeAuthJson")} />
           </Row>
           {s.restart.map((r) => (
             <p key={r} className="mt-4 rounded-lg border border-amber-900/40 bg-amber-950/30 px-3 py-2 text-xs leading-relaxed text-amber-200">

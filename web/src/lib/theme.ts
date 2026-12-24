@@ -24,7 +24,7 @@ function applyTheme() {
   const theme = resolveTheme(preference, media?.matches ?? true)
   document.documentElement.classList.toggle("dark", theme === "dark")
   document.documentElement.style.colorScheme = theme
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#09090b" : "#ffffff")
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#131316" : "#ffffff")
 }
 
 export function setTheme(next: ThemePreference) {

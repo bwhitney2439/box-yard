@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { ArrowRightLeft } from "lucide-react"
-import { AGENT_CLIS, AGENT_CLI_LABEL } from "../../../shared/agentCli"
+import { AGENT_CLI_LABEL } from "../../../shared/agentCli"
+import { useHarnesses } from "../lib/plugins"
 import type { Task } from "../../../shared/types"
 import type { TaskContinuation } from "../../../shared/taskContinuation"
 import { useContinueTask } from "../lib/queries"
@@ -16,6 +17,7 @@ export function ContinueTask({ task, className, menu = false }: { task: Pick<Tas
   const [open, setOpen] = useState(false)
   const [agent, setAgent] = useState<NonNullable<TaskContinuation["agent"]>>(task.agentCli)
   const continuation = useContinueTask()
+  const harnesses = useHarnesses(task.agentCli)
   if (!["failed", "idle", "pr_ready"].includes(task.status)) return null
   const reset = agent === "default" || agent !== task.agentCli
   const pick = () => { setAgent(task.agentCli); setOpen(true) }
@@ -39,7 +41,7 @@ export function ContinueTask({ task, className, menu = false }: { task: Pick<Tas
         <label className="block space-y-1.5">
           <span className="font-medium">Harness</span>
           <Select className="w-full" value={agent} onChange={(e) => setAgent(e.target.value as typeof agent)}>
-            {AGENT_CLIS.map((cli) => <option key={cli} value={cli}>{AGENT_CLI_LABEL[cli]}{cli === task.agentCli ? " (current)" : ""}</option>)}
+            {harnesses.map((cli) => <option key={cli} value={cli}>{AGENT_CLI_LABEL[cli]}{cli === task.agentCli ? " (current)" : ""}</option>)}
             <option value="default">Current project / Settings default</option>
           </Select>
         </label>

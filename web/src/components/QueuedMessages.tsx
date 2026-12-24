@@ -2,10 +2,9 @@
 // The task page lists them as Queued rows below the live transcript, in send order; the Coordinator chat and
 // the Captain tab show them as their usual bubbles under the live turn (QueuedChatMessage). Each can be edited
 // in place or cancelled until a turn takes it; the server refuses changes after that ("already delivered"), so an
-// edit or cancel never races the delivery. Cancel takes the message back: its text and files go back in the
-// chat's message box to fix and send again (lib/takeBack.ts), and Undo queues it again. On the task page, one line
-// under the rows says when they go out, with Steer: it requests delivery of the whole queue into a running
-// Claude/Codex turn; Stop is a separate action.
+// edit or cancel never races the delivery. Cancel removes the queued message, and Undo queues it again.
+// On the task page, one line under the rows says when they go out. Steer requests delivery of the whole queue
+// into a running Claude/Codex turn. Stop is a separate action.
 // Codex acceptance/uncertainty stays visible until the turn settles. Cursor waits for the turn's end.
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import { useQueryClient } from "@tanstack/react-query"
@@ -13,7 +12,6 @@ import { Clock, Loader2, Navigation2, Pencil, X } from "lucide-react"
 import type { Attachment, CaptainMessage, ChatMessage, QueuedMessage } from "../../../shared/types"
 import { keys, useOwnerName, useQueuedChatActions, useQueuedMessageActions, useSteerQueued, useSteerState, useTaskMessages, useTaskQueue } from "../lib/queries"
 import { isQueued } from "../lib/queued"
-import { takeBack } from "../lib/takeBack"
 import { primeSendSound } from "../lib/sendSound"
 import { UNDO_MS } from "../lib/inbox"
 import { navigate } from "wouter/use-browser-location"
@@ -38,7 +36,7 @@ const capitalised = (label: string) => label.charAt(0).toUpperCase() + label.sli
 /** A turn is taking the row, or has: it can't be edited, cancelled or steered any more. */
 const isLocked = (m: QueuedMessage) => m.status === "delivering" || m.status === "steering" || m.status === "accepted" || m.status === "uncertain"
 
-const CANCEL_TITLE = "Cancel: it goes back in the message box to edit"
+const CANCEL_LABEL = "Cancel queued message"
 const STEER_TITLE = "Steer: request delivery of the queued messages into the running turn"
 
 export const TaskQueue = memo(function TaskQueue({ taskId }: { taskId: string }) {
@@ -51,8 +49,6 @@ export const TaskQueue = memo(function TaskQueue({ taskId }: { taskId: string })
   const [editing, setEditing] = useState<string | null>(null)
   // Cancelled rows stay in place as an Undo line for a few seconds (the server keeps them longer).
   const [deleted, setDeleted] = useState<QueuedMessage[]>([])
-  // Each cancelled row's text went back in the message box (or its draft, with no box on screen): its Undo takes it out again (lib/takeBack.ts).
-  const untakes = useRef(new Map<string, () => void>())
   const list = useMemo(() => (queue.data ?? []).filter((m) => !m.clientMessageId || !immediate.has(m.clientMessageId)), [queue.data, immediate])
   const root = useRef<HTMLDivElement>(null)
 
@@ -86,24 +82,15 @@ export const TaskQueue = memo(function TaskQueue({ taskId }: { taskId: string })
     (m: QueuedMessage) => {
       if (m.status === "uncertain") { remove.mutate(m.id); return }
       if (editing === m.id) setEditing(null)
-      const untake = takeBack(`task:${taskId}`, m.text, m.attachments, root.current)
-      untakes.current.set(m.id, untake)
       remove.mutate(m.id, {
         onSuccess: () => setDeleted((d) => [...d.filter((x) => x.id !== m.id), m]),
-        // Already delivered: the agent has it, so it leaves the box again.
-        onError: () => {
-          untake()
-          untakes.current.delete(m.id)
-        },
       })
     },
-    [taskId, editing, remove.mutate],
+    [editing, remove.mutate],
   )
   const onUndo = useCallback(
     (m: QueuedMessage) => {
       setDeleted((d) => d.filter((x) => x.id !== m.id))
-      untakes.current.get(m.id)?.()
-      untakes.current.delete(m.id)
       restore.mutate(m)
     },
     [restore.mutate],
@@ -116,7 +103,6 @@ export const TaskQueue = memo(function TaskQueue({ taskId }: { taskId: string })
     [edit.mutate],
   )
   const dropUndo = useCallback((id: string) => {
-    untakes.current.delete(id)
     setDeleted((d) => d.filter((x) => x.id !== id))
   }, [])
   const running = Boolean(steerState?.running)
@@ -219,7 +205,7 @@ const QueuedRow = memo(function QueuedRow({
             <button type="button" className={ICON_BUTTON} title="Edit" aria-label="Edit queued message" onClick={() => onEdit(m.id)}>
               <Pencil className="h-3.5 w-3.5" />
             </button>
-            <button type="button" className={ICON_BUTTON} title={CANCEL_TITLE} aria-label="Cancel queued message" onClick={() => onDelete(m)}>
+            <button type="button" className={ICON_BUTTON} title={CANCEL_LABEL} aria-label={CANCEL_LABEL} onClick={() => onDelete(m)}>
               <X className="h-3.5 w-3.5" />
             </button>
           </span>
@@ -318,7 +304,7 @@ function QueuedEditor({
   )
 }
 
-/** A cancelled row's Undo line: its text went back in the message box (Undo takes it out again). */
+/** A cancelled row stays here briefly so Undo can restore it. */
 function DeletedRow({ m, onUndo, onExpire }: { m: QueuedMessage; onUndo: (m: QueuedMessage) => void; onExpire: (id: string) => void }) {
   useEffect(() => {
     const t = setTimeout(() => onExpire(m.id), UNDO_MS)
@@ -327,7 +313,7 @@ function DeletedRow({ m, onUndo, onExpire }: { m: QueuedMessage; onUndo: (m: Que
   return (
     <div role="listitem" data-testid="queued-deleted" className="flex min-h-6 items-center gap-1.5 rounded-lg px-3 text-[11px] text-zinc-400">
       <LineIcon icon={X} className="h-3 w-3" />
-      <span className="min-w-0 truncate">Cancelled · back in the message box</span>
+      <span className="min-w-0 truncate">Cancelled</span>
       <button type="button" onClick={() => onUndo(m)} className="ml-auto min-h-6 shrink-0 rounded-md px-2 font-semibold text-yard-400 hover:bg-zinc-800 pointer-coarse:-my-2.5 pointer-coarse:min-h-11">
         Undo
       </button>
@@ -368,7 +354,7 @@ export function QueuedLabel({ who, className }: { who: string; className?: strin
 /**
  * A Coordinator or Captain message queued mid-turn (`projectId` null: the Coordinator chat): its bubble
  * (`children`), then the Queued label with Edit and Cancel. Edit swaps the bubble for an editor in place; Cancel
- * puts it back in the chat's message box. The parent lays them out (a flex column, aligned like the bubble).
+ * removes it from the queue. The parent lays them out (a flex column, aligned like the bubble).
  */
 export function QueuedChatMessage({ m, projectId, who, children }: { m: ChatMessage | CaptainMessage; projectId: string | null; who: string; children: ReactNode }) {
   const [editing, setEditing] = useState(false)
@@ -413,12 +399,9 @@ export function QueuedChatMessage({ m, projectId, who, children }: { m: ChatMess
             <button
               type="button"
               className={ICON_BUTTON}
-              title={CANCEL_TITLE}
-              aria-label="Cancel queued message"
-              onClick={(e) => {
-                const untake = takeBack(projectId ? `captain:${projectId}` : "coordinator", m.content, files ?? [], e.currentTarget)
-                remove.mutate({ id: m.id, untake })
-              }}
+              title={CANCEL_LABEL}
+              aria-label={CANCEL_LABEL}
+              onClick={() => remove.mutate(m.id)}
             >
               <X className="h-3.5 w-3.5" />
             </button>

@@ -6,10 +6,10 @@ import { PR_CHECKS_LISTED, type PrCheck, type PrDetails, type PrDetailsAnswer, t
 import type { PrState } from "../shared/types.js"
 
 /**
- * The task page's PR sheet (shared/prDetails.ts): one PR's checks, mergeability, review and files changed, asked from
+ * The task details' PR section (shared/prDetails.ts): one PR's checks, mergeability, review and files changed, asked from
  * GitHub when the page shows the PR and again at most every PR_DETAILS_FRESH_MS however many tabs ask. One GraphQL
  * query costs 1 point of the token's 5,000 an hour; a token PrTracker paused for its rate limit isn't asked at all.
- * The state it reads (merged, closed, ...) is saved like a poll's answer, so the header never disagrees with the sheet.
+ * The state it reads (merged, closed, ...) is saved like a poll's answer, so the header never disagrees with the details.
  * With Settings › New PR comments on, the same query reads the PR's comments (server/prComments.ts, still 1 point), so
  * the count of new ones is current as soon as a task opens and every minute while it stays open.
  */
@@ -102,10 +102,10 @@ export function mergeState(pr: Pick<GqlPrDetails, "mergeable" | "mergeStateStatu
 
 const REVIEW: Record<string, PrReviewState> = { APPROVED: "approved", CHANGES_REQUESTED: "changes_requested", REVIEW_REQUIRED: "required" }
 
-/** A check's link only when it's a web page: CI integrations set it, and the sheet opens it in a new tab. */
+/** A check's link only when it's a web page: CI integrations set it, and the details open it in a new tab. */
 const webUrl = (u: string | null | undefined) => (u && /^https?:\/\//i.test(u) ? u : null)
 
-/** GitHub's answer as the sheet's details; null when it isn't a pull request. */
+/** GitHub's answer as the details' PR facts; null when it isn't a pull request. */
 export function toDetails(pr: GqlPrDetails, url: string): PrDetails | null {
   const state: PrState | null =
     pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : pr.state === "OPEN" ? (pr.isDraft ? "draft" : "open") : null

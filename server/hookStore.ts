@@ -1,5 +1,6 @@
 import type { DB } from "./db.js"
 import { BadRequestError, NotFoundError, json, newId } from "./store.js"
+import { nextRun, parseCron } from "../shared/cron.js"
 import {
   HOOK_ACTIONS,
   HOOK_GUARDS,
@@ -31,6 +32,9 @@ interface HookRow {
   allow_self_trigger: number
   max_fires_per_task: number
   template: string | null
+  cron: string | null
+  timezone: string | null
+  next_run_at: number | null
   created_by: string
   created_at: number
   updated_at: number
@@ -60,7 +64,7 @@ export interface HookInput extends HookFields {
   createdBy: string
 }
 
-export type HookPatch = Partial<Pick<Hook, "name" | "trigger" | "filters" | "action" | "taskTitle" | "prompt" | "enabled" | "allowSelfTrigger" | "maxFiresPerTask">>
+export type HookPatch = Partial<Pick<Hook, "name" | "trigger" | "filters" | "action" | "taskTitle" | "prompt" | "enabled" | "allowSelfTrigger" | "maxFiresPerTask" | "cron" | "timezone">>
 
 export const DEFAULT_MAX_FIRES_PER_TASK = 3
 
@@ -78,6 +82,9 @@ function hookFromRow(r: HookRow): Hook {
     allowSelfTrigger: Boolean(r.allow_self_trigger),
     maxFiresPerTask: r.max_fires_per_task,
     template: (HOOK_TEMPLATES as readonly string[]).includes(r.template ?? "") ? (r.template as HookTemplate) : null,
+    cron: r.cron,
+    timezone: r.timezone,
+    nextRunAt: r.next_run_at,
     createdBy: r.created_by,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -110,6 +117,14 @@ function check(h: Partial<HookInput>) {
   if (h.action !== undefined && !(HOOK_ACTIONS as readonly string[]).includes(h.action)) throw new BadRequestError(`Unknown action "${h.action}". Use one of: ${HOOK_ACTIONS.join(", ")}.`)
   const problems = hookProblems(h)
   if (problems.length) throw new BadRequestError(problems.join(" "))
+}
+
+/** A time hook's cron and time zone in the form it's saved (null on the other triggers), and when it fires next. */
+function timing(h: Pick<Hook, "trigger" | "enabled"> & { cron?: string | null; timezone?: string | null }, now: number) {
+  if (h.trigger !== "time") return { cron: null, timezone: null, nextRunAt: null }
+  const cron = parseCron(h.cron!).source
+  const timezone = h.timezone?.trim() || "UTC"
+  return { cron, timezone, nextRunAt: h.enabled ? nextRun(cron, now, timezone) : null }
 }
 
 /** Hooks and their audit log (hook_runs) in SQLite. */
@@ -152,10 +167,11 @@ export class HookStore {
     check(input)
     const now = Date.now()
     const id = newId("hook")
+    const time = timing({ ...input, enabled: Boolean(input.enabled) }, now)
     this.db
       .prepare(
-        `INSERT INTO hooks (id, project_id, name, trigger, filters_json, action, task_title, prompt, enabled, allow_self_trigger, max_fires_per_task, template, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO hooks (id, project_id, name, trigger, filters_json, action, task_title, prompt, enabled, allow_self_trigger, max_fires_per_task, template, cron, timezone, next_run_at, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -170,6 +186,9 @@ export class HookStore {
         input.allowSelfTrigger ? 1 : 0,
         input.maxFiresPerTask ?? DEFAULT_MAX_FIRES_PER_TASK,
         input.template ?? null,
+        time.cron,
+        time.timezone,
+        time.nextRunAt,
         input.createdBy,
         now,
         now,
@@ -182,9 +201,14 @@ export class HookStore {
     if (!before) throw new NotFoundError(`Hook ${id} not found`)
     const next = { ...before, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) } as Hook
     check(next)
+    const now = Date.now()
+    const time = timing(next, now)
+    // Re-plan from now only when the timing changed, so re-enabling a paused hook never replays old runs.
+    const replan = time.cron !== before.cron || time.timezone !== before.timezone || next.enabled !== before.enabled || next.trigger !== before.trigger
     this.db
       .prepare(
-        `UPDATE hooks SET name = ?, trigger = ?, filters_json = ?, action = ?, task_title = ?, prompt = ?, enabled = ?, allow_self_trigger = ?, max_fires_per_task = ?, updated_at = ?
+        `UPDATE hooks SET name = ?, trigger = ?, filters_json = ?, action = ?, task_title = ?, prompt = ?, enabled = ?, allow_self_trigger = ?, max_fires_per_task = ?,
+           cron = ?, timezone = ?, next_run_at = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -197,7 +221,10 @@ export class HookStore {
         next.enabled ? 1 : 0,
         next.allowSelfTrigger ? 1 : 0,
         next.maxFiresPerTask,
-        Date.now(),
+        time.cron,
+        time.timezone,
+        replan ? time.nextRunAt : before.nextRunAt,
+        now,
         id,
       )
     return this.get(id)!
@@ -205,6 +232,49 @@ export class HookStore {
 
   delete(id: string) {
     this.db.prepare("DELETE FROM hooks WHERE id = ?").run(id)
+  }
+
+  // ---------- time hooks
+
+  /** Enabled time hooks due at or before `now`, oldest due first. */
+  dueTimeHooks(now: number): Hook[] {
+    const rows = this.db
+      .prepare("SELECT * FROM hooks WHERE enabled = 1 AND trigger = 'time' AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC")
+      .all(now) as HookRow[]
+    return rows.map(hookFromRow)
+  }
+
+  /** Whether an enabled time hook fires at or before `at` (a paused box stays up for it). */
+  timeHookDueBy(at: number): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM hooks WHERE enabled = 1 AND trigger = 'time' AND next_run_at IS NOT NULL AND next_run_at <= ? LIMIT 1").get(at))
+  }
+
+  /** Enabled time hooks with no next run (say, one whose cron stopped coming round), to plan again. */
+  unplannedTimeHooks(): Hook[] {
+    return (this.db.prepare("SELECT * FROM hooks WHERE enabled = 1 AND trigger = 'time' AND next_run_at IS NULL").all() as HookRow[]).map(hookFromRow)
+  }
+
+  /**
+   * Move a time hook's next run from `expected` to `next`, only if nobody else did first (compare-and-set), so a
+   * due time fires once. Returns whether this caller claimed it.
+   */
+  claimTimeRun(id: string, expected: number | null, next: number | null): boolean {
+    return this.db.prepare("UPDATE hooks SET next_run_at = ? WHERE id = ? AND next_run_at IS ?").run(next, id, expected).changes === 1
+  }
+
+  /** The task this hook's newest create_task fire started, if any (the no-overlap rule). */
+  lastCreatedTask(hookId: string): string | null {
+    const row = this.db
+      .prepare("SELECT target_task_id FROM hook_runs WHERE hook_id = ? AND action = 'create_task' AND status = 'fired' AND target_task_id IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1")
+      .get(hookId) as { target_task_id: string } | undefined
+    return row?.target_task_id ?? null
+  }
+
+  /** Whether a time hook created this task (the quiet no-op rule, shared/quiet.ts). It holds after the hook is deleted. */
+  createdByTimeHook(taskId: string): boolean {
+    return Boolean(
+      this.db.prepare("SELECT 1 FROM hook_runs WHERE target_task_id = ? AND event = 'time' AND action = 'create_task' AND status = 'fired' LIMIT 1").get(taskId),
+    )
   }
 
   // ---------- the audit log

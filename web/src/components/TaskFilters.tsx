@@ -24,7 +24,7 @@ export function QuietSwitch({ checked, onChange, count, className }: { checked: 
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      title="Quiet runs are schedule runs that found nothing to do and changed nothing."
+      title="Quiet runs are tasks a time hook started that found nothing to do and changed nothing."
       className={cx(
         "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium whitespace-nowrap transition sm:min-h-9",
         checked ? "border-yard-500/40 bg-yard-500/10 text-yard-300" : "border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",

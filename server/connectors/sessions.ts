@@ -37,14 +37,11 @@ const ref = (name: string) => `\${${name}}`
 /** The env var a connector's secret env var reaches the session in. */
 export const connectorEnvVar = (connector: string, envName: string) => connectorVar(connector, `ENV_${envName.toUpperCase()}`)
 
-/**
- * A connector's `mcpServers` entry and the env values it names. `command` stands in for a command connector's own
- * (a server Box Yard ships, whose path depends on where it runs). Pure: no secret is read here, only `creds`.
- */
-export function connectorServer(c: Connector, creds: ConnectorCreds, command?: { command: string; args: string[] }): { spec: McpServerSpec; env: Record<string, string> } {
+/** A connector's `mcpServers` entry and the env values it names. Pure: no secret is read here, only `creds`. */
+export function connectorServer(c: Connector, creds: ConnectorCreds): { spec: McpServerSpec; env: Record<string, string> } {
   const env: Record<string, string> = {}
   if (c.kind === "stdio") {
-    const run = command ?? { command: c.command!, args: c.args }
+    const run = { command: c.command!, args: c.args }
     const vars: string[] = COMMAND_BASE_ENV.map((k) => `${k}=\${${k}:-}`)
     for (const [k, v] of Object.entries(c.env)) vars.push(`${k}=${v}`)
     for (const [k, v] of Object.entries(creds.env)) {
@@ -69,14 +66,14 @@ export function connectorServer(c: Connector, creds: ConnectorCreds, command?: {
 }
 
 /** Put the connectors a session gets together, leaving out one whose env var names another's (only - and _ differ). */
-export function sessionConnectors(entries: { c: Connector; creds: ConnectorCreds | null; why?: string; command?: { command: string; args: string[] } }[]): SessionConnectors {
+export function sessionConnectors(entries: { c: Connector; creds: ConnectorCreds | null; why?: string }[]): SessionConnectors {
   const out: SessionConnectors = { servers: {}, env: {}, allowed: [], skipped: [] }
   for (const e of entries) {
     if (!e.creds) {
       out.skipped.push({ name: e.c.name, why: e.why ?? "it can't sign in" })
       continue
     }
-    const { spec, env } = connectorServer(e.c, e.creds, e.command)
+    const { spec, env } = connectorServer(e.c, e.creds)
     if (e.c.name === "boxyard" || e.c.name in out.servers || Object.keys(env).some((k) => k in out.env)) {
       out.skipped.push({ name: e.c.name, why: "its name or env vars clash with another connector's" })
       continue
