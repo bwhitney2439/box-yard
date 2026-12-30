@@ -14,7 +14,6 @@ import { loadTtsInfo, setTtsInfo } from "./tts"
 import { onResume } from "./resume"
 import { reportOnline, reportStream, setReconnectHandler } from "./connection"
 import { applyThreadEvent } from "./threads"
-import { applyOwnerQuestion } from "./ownerQuestions"
 import { staleAfterClose } from "./closedTasks"
 import { staleAfterStop } from "./stoppedTasks"
 import { liveMessage, liveState } from "./liveQueries"
@@ -351,9 +350,6 @@ export function useServerEvents(enabled: boolean): Connection {
           announceSnapshot(job, qc.getQueryData<Project[]>(keys.projects)?.find((p) => p.id === job.projectId)?.name)
           break
         }
-        case "owner.question":
-          applyOwnerQuestion(qc, ev.question)
-          break
         case "notification":
           receiveNotification(qc, ev.notification)
           break

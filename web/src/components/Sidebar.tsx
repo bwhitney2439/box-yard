@@ -13,8 +13,6 @@ import { BarChart3, Check, ChevronDown, ChevronRight, FolderPlus, Keyboard, Menu
 import type { Task } from "../../../shared/types"
 import { useCaptainState, useCoordinatorStatus, useProjects, useTasks } from "../lib/queries"
 import { inInbox, usePendingCloses } from "../lib/inbox"
-import { useOpenOwnerQuestions } from "../lib/ownerQuestions"
-import { OwnerQuestionsSection } from "./OwnerQuestionRows"
 import { useMarkDone } from "../lib/markDone"
 import { readyForReview } from "../lib/taskActions"
 import { pinProject, unpinProject, useBarPins, useChatProjectFilter } from "../lib/projectBar"
@@ -89,13 +87,13 @@ import { prCommentsLabel } from "../../../shared/prComments"
  * Keyboard focus: a white outline inside the row and no fill, so it's never mistaken for the selected row (or a hover).
  * `!`: the app's own focus ring (styles.css, gold and outside the box) is unlayered, so it beats a plain utility.
  */
-export const FOCUS = "focus-visible:outline-2! focus-visible:-outline-offset-2! focus-visible:outline-zinc-100!"
+const FOCUS = "focus-visible:outline-2! focus-visible:-outline-offset-2! focus-visible:outline-zinc-100!"
 /** The one selected row: a fill and a yellow bar on its left edge. Hover is a fainter fill and no bar. */
 const SELECTED = "bg-zinc-800 text-zinc-50 shadow-[inset_3px_0_0_var(--color-yard-400)]"
 /** A folded group holding the selected task: the bar, faint, and no fill. */
 const INSIDE = "shadow-[inset_3px_0_0_color-mix(in_oklab,var(--color-yard-400)_40%,transparent)]"
 /** One row's box, without its layout: 36px to a mouse, 44px to a finger. */
-export const ROW_BOX = cx("w-full min-h-9 rounded-lg px-2 text-left text-sm transition pointer-coarse:min-h-11", FOCUS)
+const ROW_BOX = cx("w-full min-h-9 rounded-lg px-2 text-left text-sm transition pointer-coarse:min-h-11", FOCUS)
 const ROW = cx("flex items-center gap-2.5", ROW_BOX)
 /**
  * A footer button: an icon to a mouse, as ICON_BUTTON; to a finger, which has no tooltip, the icon over its name in one
@@ -136,7 +134,7 @@ const InTree = createContext(false)
  * page on screen, its open button's id, which names it, and whether it has an action for Shift+Enter (Mark done). The tree writes its place among its siblings and the tab
  * stop.
  */
-export function treeItem(key: string, level: number, label: string, { expanded, current, action }: { expanded?: boolean | null; current?: boolean; action?: boolean } = {}) {
+function treeItem(key: string, level: number, label: string, { expanded, current, action }: { expanded?: boolean | null; current?: boolean; action?: boolean } = {}) {
   return {
     role: "treeitem",
     "data-tree-key": key,
@@ -149,7 +147,7 @@ export function treeItem(key: string, level: number, label: string, { expanded, 
   }
 }
 /** A treeitem's open button: what Enter clicks, and the row's name. Out of the Tab order, as is every button in a row. */
-export const openPart = (id: string) => ({ id, tabIndex: -1, [TREE_OPEN]: "" })
+const openPart = (id: string) => ({ id, tabIndex: -1, [TREE_OPEN]: "" })
 /** A treeitem's chevron: what →, ← and Space click. */
 const TOGGLE_PART = { tabIndex: -1, [TREE_TOGGLE]: "" }
 /** More projects: its head only folds, so Enter and the arrows click the same button. */
@@ -181,18 +179,16 @@ function useKept<T>(value: T, keep: (prev: T | undefined, next: T) => T): T {
 function useInboxCount() {
   const tasks = useTasks()
   const closing = usePendingCloses()
-  // A Captain's questions for Cody (OwnerQuestionRows) count, and ask.
-  const questions = useOpenOwnerQuestions().length
   return useMemo(() => {
-    let count = questions
-    let asks = questions > 0
+    let count = 0
+    let asks = false
     for (const t of tasks.data ?? []) {
       if (!inInbox(t, closing)) continue
       count++
       if (t.status === "needs_input") asks = true
     }
     return { count, asks }
-  }, [tasks.data, closing, questions])
+  }, [tasks.data, closing])
 }
 
 /** A count. `asks`: on the asks dot's amber (CUE_DOT), with dark figures in either theme (the light one turns zinc over). */
@@ -629,8 +625,6 @@ export const Sidebar = memo(function Sidebar({ rail = false, drawer = false, onE
           </div>
 
           <div ref={list} className={cx("scroll-thin min-h-0 flex-1 overflow-y-auto px-2", empty !== "none" && "pb-3")}>
-            {/* A Captain's open questions for Cody, above the projects (OwnerQuestionRows.tsx). */}
-            <OwnerQuestionsSection />
             {groups.shown.map((g) => (
               <ProjectGroup key={g.project.id} group={g} folded={Boolean(folds[g.project.id])} treeFolds={treeFolds} selection={selection} pick={pick} drawer={drawer} />
             ))}

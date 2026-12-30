@@ -1324,6 +1324,9 @@ export const MIGRATIONS: string[] = [
   );
   ALTER TABLE tasks ADD COLUMN pr_new_comments INTEGER;
   `,
+  // This fork's own, #78, for the Inbox questions feature it has since removed: nothing reads the table. It must stay,
+  // here and unchanged: versions are positions in this list, and databases that ran it are numbered from it, so without
+  // it (or with it moved) they would skip one of upstream's. New upstream migrations go at the end of the list.
   `
   -- Questions for Cody from a project's Captain (docs/specs/inbox-owner-questions.md, server/ownerQuestions.ts).
   -- state: waiting (a Captain asked, no Inbox item yet: the backup's clock runs, due_at), open (in the Inbox),

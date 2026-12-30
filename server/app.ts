@@ -45,8 +45,6 @@ import { startSelfHold, startSelfSnapshots } from "./backup.js"
 import { buildInfo } from "./build.js"
 import { heavyDevRoutes, seedHeavy } from "./mockHeavy.js"
 import { HookStore } from "./hookStore.js"
-import { OwnerQuestions } from "./ownerQuestions.js"
-import { ownerQuestionRoutes } from "./ownerQuestionsRoutes.js"
 import { HookEngine } from "./hooks.js"
 import { HOOK_ACTIONS, HOOK_SOURCES, HOOK_TEMPLATES, HOOK_TRIGGERS } from "../shared/hooks.js"
 import { DEFAULT_OWNER_NAME } from "../shared/owner.js"
@@ -406,8 +404,6 @@ export interface BoxYard {
   tts: TtsService
   hooks: HookEngine
   notes: ProjectNotes
-  /** Cody's Inbox questions from Captains (docs/specs/inbox-owner-questions.md). */
-  ownerQuestions: OwnerQuestions
   retro: NotesRetro
   /** Settings › Docker and the containers behind "Runs on: Docker container" (docs/docker.md). */
   docker: DockerService
@@ -874,24 +870,9 @@ export function createBoxYard(
       ? store.addChat("notice", `${who} replied: ${content}`, { projectId, captain: true, replyTo: report.replyTo, ...fyi })
       : store.addChat("notice", `${who}: ${content}`, { projectId, captain: true, ...fyi })
     hub.broadcast({ type: "chat.message", message: msg })
-    // A question for Cody (the owner-question line): it waits for the Coordinator's ask_owner, or the backup files it.
-    if (report.ownerQuestion) ownerQuestions.captainAsked(projectId, content, msg.id)
     if (!report.fyi) orchestrator.nudge()
   }
-  // One with no Coordinator notice: a status-only project's (filed at once), or one an ask_captain result carried.
-  captains.onOwnerQuestion = (projectId, content) => ownerQuestions.captainAsked(projectId, content)
   store.onNotification = (notification) => hub.broadcast({ type: "notification", notification })
-  const ownerQuestions = new OwnerQuestions({
-    db,
-    store,
-    hub,
-    ownerName: () => settings.get().ownerName,
-    statusOnly: (projectId) => identities.statusOnly(projectId),
-    coordinatorBusy: () => orchestrator.busy,
-    messageCoordinator: (content, meta) => void orchestrator.hookMessage(content, meta),
-    messageCaptain: (projectId, content, id) => void captains.send(projectId, content, { source: "cody", id }),
-    captainNotice: (projectId, content, meta) => void captains.projectNotice(projectId, content, meta, { wake: false }),
-  })
   const auth = new Auth(c.password, store)
   const publicUrl = () => c.publicUrl
 
@@ -1040,7 +1021,7 @@ export function createBoxYard(
   app.all(
     "/mcp",
     mcpHandler(
-      { store, tasks, hub, artifacts, publicUrl, uploads, settings, settingsTools, captains, hooks, notes, ownerQuestions, coordinatorCompactionsDir: orchestrator.compactionsDir, defaultRunner: () => setup.defaultRunner(), defaultGpuProvider: () => setup.defaultGpuProvider(), identities, identityDetector, threads, machine, opener, connectors: connectors.store, machines: machineActions, turnPicks: (caller) => (caller.kind === "captain" ? captains.turnPicks(caller.projectId) : orchestrator.turnPicks) },
+      { store, tasks, hub, artifacts, publicUrl, uploads, settings, settingsTools, captains, hooks, notes, coordinatorCompactionsDir: orchestrator.compactionsDir, defaultRunner: () => setup.defaultRunner(), defaultGpuProvider: () => setup.defaultGpuProvider(), identities, identityDetector, threads, machine, opener, connectors: connectors.store, machines: machineActions, turnPicks: (caller) => (caller.kind === "captain" ? captains.turnPicks(caller.projectId) : orchestrator.turnPicks) },
       mcpToken,
       handshakes,
     ),
@@ -1075,7 +1056,6 @@ export function createBoxYard(
   const api = express.Router()
   api.use(auth.middleware())
   transcriptHistoryRoutes(api, store)
-  ownerQuestionRoutes(api, ownerQuestions)
 
   /** The Coordinator's CLI versions, looked up once, before /api/health reads them. */
   const lookUpClis = async () => {
@@ -2324,7 +2304,6 @@ export function createBoxYard(
     tts,
     hooks,
     notes,
-    ownerQuestions,
     retro,
     docker: dockerService,
     machines,
@@ -2341,7 +2320,6 @@ export function createBoxYard(
       orchestrator.resumeQueued()
       captains.resume()
       captains.startUpkeep()
-      ownerQuestions.start()
       stopSnapshots = startSelfSnapshots(c, db)
       stopHold = startSelfHold(c, () => {
         if (orchestrator.busy) return true
@@ -2354,7 +2332,6 @@ export function createBoxYard(
       })
     },
     stop() {
-      ownerQuestions.stop()
       retro.stop()
       hooks.stop()
       machine.stop()
