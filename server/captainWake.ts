@@ -9,11 +9,18 @@ import { withOwner } from "../shared/owner.js"
 export const FYI_MARKER = "<!-- boxyard-coordinator: fyi -->"
 const FYI_RE = /<!--\s*boxyard-coordinator:\s*fyi\s*-->/gi
 
+/**
+ * The line a Captain ended a question for Cody with while this fork had Inbox questions. Its prompt no longer asks for
+ * it, but a session from then may still write it: it's dropped, and its reply is never an FYI.
+ */
+const RETIRED_QUESTION_RE = /<!--\s*boxyard-owner-question\s*-->/gi
+
 /** The text without the FYI marker, and whether it had one. */
 export function takeFyiMarker(text: string): { text: string; fyi: boolean } {
-  const stripped = text.replace(FYI_RE, "")
+  const current = text.replace(RETIRED_QUESTION_RE, "")
+  const stripped = current.replace(FYI_RE, "")
   if (stripped === text) return { text, fyi: false }
-  return { text: stripped.replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim(), fyi: true }
+  return { text: stripped.replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim(), fyi: current === text }
 }
 
 /** Code, links and URLs say nothing about whether the reply needs anyone ("?" in a query string, a branch called fix-error). */
